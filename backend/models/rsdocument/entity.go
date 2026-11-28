@@ -1,0 +1,78 @@
+package rsdocument
+
+import "time"
+
+type ProcessingStatus string
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Hằng số trạng thái xử lý tài liệu khoa học (processing_status)
+// - Cách hoạt động : Chuẩn hóa 100% chữ hoa đồng bộ giữa DB và Go backend
+// - Lưu ý          : Không có
+// --------------------------------------------------------------------------
+const (
+	ProcessingStatusPending    ProcessingStatus = "PENDING"
+	ProcessingStatusProcessing ProcessingStatus = "PROCESSING"
+	ProcessingStatusCompleted  ProcessingStatus = "COMPLETED"
+	ProcessingStatusFailed     ProcessingStatus = "FAILED"
+)
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Thực thể ánh xạ bảng research_document trong MySQL
+// - Cách hoạt động : Lưu metadata, liên kết template và trạng thái Open Access
+// - Lưu ý          : TemplateID và AddedBy dùng *uint vì DB cho phép NULL
+// --------------------------------------------------------------------------
+type Entity struct {
+	ID                uint   `json:"id" gorm:"primaryKey"`
+	TemplateID        *uint  `json:"template_id" gorm:"column:template_id;index"`
+	AddedBy           *uint  `json:"added_by" gorm:"column:added_by;index"`
+	Source            string `json:"source" gorm:"size:100;index"` // Provider chính ví dụ : openalex, semantic_scholar, upload
+	OpenAlexID        string `json:"openalex_id" gorm:"size:255;index"`
+	SemanticScholarID string `json:"semantic_scholar_id" gorm:"size:255;index"`
+	ArxivID           string `json:"arxiv_id" gorm:"size:255;index"`
+	DOI               string `json:"doi" gorm:"size:255;index"` // mã định danh vĩnh viễn
+
+	Title           string `json:"title" gorm:"size:500;not null"`
+	Authors         string `json:"authors" gorm:"type:json"`
+	Abstract        string `json:"abstract" gorm:"type:text"`
+	PublicationYear uint16 `json:"publication_year"`
+	Venue           string `json:"venue" gorm:"size:500"` // Tạp chí/hội nghị
+	CitationCount   uint64 `json:"citation_count"`        // Số lần trích dẫn
+
+	IsOpenAccess  bool   `json:"is_open_access"`                                 //Bài có toàn văn mở hay không
+	OAStatus      string `json:"oa_status" gorm:"column:oa_status;size:30"`      // Trạng thái OA (gold, green, hybrid, bronze, closed)
+	OpenAccessURL string `json:"open_access_url" gorm:"column:open_access_url;size:2048"`
+	DocumentURL   string `json:"document_url" gorm:"size:2048"` //Trang gốc
+	FileURL       string `json:"file_url" gorm:"size:2048"`     // Đường dẫn file pdf
+	FullText      string `json:"-" gorm:"type:longtext"`
+
+	ProcessingStatus  ProcessingStatus `json:"processing_status" gorm:"size:30;default:PENDING"` // trạng thái xử lý: PENDING, PROCESSING, COMPLETED, FAILED
+	ProcessingError   string           `json:"processing_error" gorm:"type:text"`                // Lỗi khi xử lý
+	CreatedAt         time.Time        `json:"created_at"`
+	UpdatedAt         time.Time        `json:"updated_at"`
+	MetadataUpdatedAt *time.Time       `json:"metadata_updated_at"`
+}
+
+func (Entity) TableName() string {
+	return "research_document"
+}
+
+type ReferenceDocument struct {
+	ID                 uint      `json:"id" gorm:"primaryKey;autoIncrement"`
+	ProjectID          uint      `json:"project_id" gorm:"column:project_id;not null;index"`
+	ResearchDocumentID uint      `json:"research_document_id" gorm:"column:research_document_id;not null;index"`
+	AddedAt            time.Time `json:"added_at" gorm:"column:added_at;autoCreateTime"`
+}
+
+func (ReferenceDocument) TableName() string {
+	return "reference_document"
+}
+
+type ReferenceDocumentResponse struct {
+	ReferenceID        uint      `json:"reference_id"`
+	ProjectID          uint      `json:"project_id"`
+	ResearchDocumentID uint      `json:"research_document_id"`
+	AddedAt            time.Time `json:"added_at"`
+	Document           Entity    `json:"document"`
+}
+
+

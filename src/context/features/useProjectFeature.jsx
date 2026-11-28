@@ -1,0 +1,278 @@
+import { useState } from "react";
+import { initialProjects } from "../../data/mockData";
+
+export const API_BASE = "http://localhost:8080";
+export const DEFAULT_CATEGORY = "Trí tuệ nhân tạo (AI)";
+export const PROJECT_LIST_SESSION_KEY = "research.projectListSession";
+export const SELECTED_PROJECT_KEY = "research.selectedProject";
+export const PROJECTS_PER_PAGE = 10;
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Lưu dự án đang xem vào sessionStorage để dùng lại ở ProjectDetailPage
+// - Cách hoạt động : Chuẩn hóa và ghi JSON object project vào SELECTED_PROJECT_KEY
+// - Lưu ý          : Bọc try/catch tránh lỗi khi trình duyệt chặn storage hoặc đầy bộ nhớ
+// --------------------------------------------------------------------------
+export const saveSelectedProject = (project) => {
+  if (!project?.id) return;
+  try {
+    sessionStorage.setItem(SELECTED_PROJECT_KEY, JSON.stringify(project));
+  } catch (err) {
+    console.error("Lỗi khi lưu selectedProject vào sessionStorage:", err);
+  }
+};
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Tìm dự án đã cache trong sessionStorage theo ID hoặc Code
+// - Cách hoạt động : Ưu tiên đọc SELECTED_PROJECT_KEY, nếu chưa khớp thì tìm tiếp
+//                    trong danh sách projects của PROJECT_LIST_SESSION_KEY
+// - Lưu ý          : Trả về null nếu chưa có hoặc ID trên URL không trùng khớp
+// --------------------------------------------------------------------------
+export const readCachedProject = (projectId) => {
+  if (!projectId) return null;
+  const target = String(projectId);
+  const matchesProject = (item) =>
+    item && (String(item.id) === target || String(item.code) === target);
+
+  try {
+    const selectedRaw = sessionStorage.getItem(SELECTED_PROJECT_KEY);
+    if (selectedRaw) {
+      const parsed = JSON.parse(selectedRaw);
+      if (matchesProject(parsed)) {
+        return parsed;
+      }
+    }
+
+    const listRaw = sessionStorage.getItem(PROJECT_LIST_SESSION_KEY);
+    if (listRaw) {
+      const parsedList = JSON.parse(listRaw);
+      if (Array.isArray(parsedList?.projects)) {
+        const found = parsedList.projects.find(matchesProject);
+        if (found) return found;
+      }
+    }
+  } catch (err) {
+    console.error("Lỗi khi đọc project từ sessionStorage:", err);
+  }
+  return null;
+};
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Đồng bộ lại project sau khi cập nhật vào cả detail cache và list cache
+// - Cách hoạt động : Ghi đè SELECTED_PROJECT_KEY nếu trùng ID và cập nhật phần tử
+//                    tương ứng trong PROJECT_LIST_SESSION_KEY
+// - Lưu ý          : Tránh hiển thị dữ liệu cũ khi F5 hoặc quay lại trang danh sách
+// --------------------------------------------------------------------------
+export const syncProjectToSession = (updatedProject) => {
+  if (!updatedProject?.id) return;
+  const targetId = String(updatedProject.id);
+
+  try {
+    const selectedRaw = sessionStorage.getItem(SELECTED_PROJECT_KEY);
+    if (selectedRaw) {
+      const parsedSelected = JSON.parse(selectedRaw);
+      if (parsedSelected && String(parsedSelected.id) === targetId) {
+        sessionStorage.setItem(
+          SELECTED_PROJECT_KEY,
+          JSON.stringify(updatedProject),
+        );
+      }
+    } else {
+      sessionStorage.setItem(
+        SELECTED_PROJECT_KEY,
+        JSON.stringify(updatedProject),
+      );
+    }
+
+    const listRaw = sessionStorage.getItem(PROJECT_LIST_SESSION_KEY);
+    if (listRaw) {
+      const parsedList = JSON.parse(listRaw);
+      if (Array.isArray(parsedList?.projects)) {
+        const nextProjects = parsedList.projects.map((item) =>
+          String(item.id) === targetId ? { ...item, ...updatedProject } : item,
+        );
+        sessionStorage.setItem(
+          PROJECT_LIST_SESSION_KEY,
+          JSON.stringify({ ...parsedList, projects: nextProjects }),
+        );
+      }
+    }
+  } catch (err) {
+    console.error("Lỗi khi đồng bộ project vào sessionStorage:", err);
+  }
+};
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Xóa cache danh sách dự án hoặc toàn bộ cache dự án trong sessionStorage
+// - Cách hoạt động : Dùng khi tạo dự án mới hoặc đăng nhập/đăng xuất đổi tài khoản
+// - Lưu ý          : Không có
+// --------------------------------------------------------------------------
+export const clearProjectListSession = () => {
+  try {
+    sessionStorage.removeItem(PROJECT_LIST_SESSION_KEY);
+  } catch (err) {
+    console.error("Lỗi khi xóa projectListSession:", err);
+  }
+};
+
+export const clearProjectSessionCache = () => {
+  try {
+    sessionStorage.removeItem(PROJECT_LIST_SESSION_KEY);
+    sessionStorage.removeItem(SELECTED_PROJECT_KEY);
+  } catch (err) {
+    console.error("Lỗi khi xóa cache dự án trong sessionStorage:", err);
+  }
+};
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Chuẩn hóa trạng thái dự án sang chữ hoa đồng bộ với Backend/DB
+// - Cách hoạt động : Chuyển giá trị status về ACTIVE | COMPLETED | ARCHIVED | ON_HOLD
+// - Lưu ý          : Mặc định ACTIVE nếu giá trị rỗng hoặc chưa hợp lệ
+// --------------------------------------------------------------------------
+export const toProjectStatus = (value) => {
+  const normalized = String(value || "").trim().toUpperCase();
+  return normalized === "COMPLETED" ||
+    normalized === "ARCHIVED" ||
+    normalized === "ON_HOLD"
+    ? normalized
+    : "ACTIVE";
+};
+
+export const toProject = (data, options = {}) => {
+  const id = String(data.id);
+  const status = toProjectStatus(data.status);
+  const today = new Date().toISOString().split("T")[0];
+
+  return {
+    id,
+    code: String(data.code || `PRJ-${id.padStart(3, "0")}`),
+    ownerId: String(data.owner_id || ""),
+    isOwner: Boolean(data.is_owner),
+    name: String(data.name || ""),
+    description: String(data.description || options.description || ""),
+    category: String(data.category || options.category || DEFAULT_CATEGORY),
+    status,
+    statusLabel: String(
+      data.status_label ||
+        (status === "COMPLETED"
+          ? "Hoàn thành"
+          : status === "ARCHIVED"
+            ? "Lưu trữ"
+            : status === "ON_HOLD"
+              ? "Tạm dừng"
+              : "Đang tiến hành"),
+    ),
+    createdAt: String(
+      data.created_at ??
+        (options.createdAt !== undefined ? options.createdAt : today),
+    ),
+    updatedAt: String(data.updated_at || today),
+    membersCount: Number(data.members_count) || 1,
+    progress: Number(data.progress) || 0,
+    totalTasks: Number(data.total_tasks) || 0,
+    completedTasks: Number(data.completed_tasks) || 0,
+    referencesCount: Number(data.references_count) || 0,
+    manuscriptsCount: Number(data.manuscripts_count) || 0,
+    paperIds: [],
+  };
+};
+
+export const useProjectFeature = (showToast) => {
+  const [projects, setProjects] = useState(initialProjects);
+
+  const fetchProjects = async ({ page = 1, limit = PROJECTS_PER_PAGE } = {}) => {
+    try {
+      const params = new URLSearchParams({
+        page: String(page),
+        limit: String(limit),
+      });
+      const response = await fetch(`${API_BASE}/api/projects?${params.toString()}`, {
+        method: "GET",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+      });
+
+      if (!response.ok) return [];
+
+      const data = await response.json();
+      const list = (data.projects || []).map((item) => toProject(item));
+
+      setProjects(list);
+      return list;
+    } catch {
+      return [];
+    }
+  };
+
+  const addProject = async (data) => {
+    const response = await fetch(`${API_BASE}/api/projects`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({
+        name: data.name,
+        description: data.description || "",
+        category: data.category || DEFAULT_CATEGORY,
+      }),
+    });
+
+    const result = await response.json();
+    if (!response.ok) {
+      throw new Error(result.message || "Không thể tạo dự án nghiên cứu");
+    }
+
+    const newProject = toProject(result, {
+      category: data.category || DEFAULT_CATEGORY,
+      description: "Chưa có mô tả chi tiết cho dự án này.",
+    });
+
+    setProjects((current) => [newProject, ...current]);
+    // Xóa cache danh sách cũ để trang danh sách tải lại từ trang 1 và lưu sẵn project mới
+    clearProjectListSession();
+    saveSelectedProject(newProject);
+    showToast(
+      `Dự án "${newProject.name}" (${newProject.code}) đã được tạo thành công!`,
+      "success",
+    );
+    return newProject;
+  };
+
+  const updateProject = async (id, data) => {
+    const response = await fetch(`${API_BASE}/api/projects/${id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify(data),
+    });
+
+    const result = await response.json();
+    if (!response.ok) {
+      throw new Error(result.message || "Không thể cập nhật dự án nghiên cứu");
+    }
+
+    const updatedProject = toProject(result, { createdAt: "" });
+
+    setProjects((current) =>
+      current.map((project) =>
+        project.id === id || project.code === id ? updatedProject : project,
+      ),
+    );
+    syncProjectToSession(updatedProject);
+    showToast(
+      `Dự án "${updatedProject.name}" đã được cập nhật thành công!`,
+      "success",
+    );
+    return updatedProject;
+  };
+
+  const getProjectById = (id) =>
+    projects.find((project) => project.id === id || project.code === id);
+
+  return {
+    projects,
+    setProjects,
+    fetchProjects,
+    addProject,
+    updateProject,
+    getProjectById,
+  };
+};

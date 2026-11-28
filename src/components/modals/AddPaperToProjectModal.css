@@ -1,0 +1,123 @@
+.add-paper-modal-card {
+  max-width: 448px;
+}
+.add-paper-title-wrap {
+  min-width: 0;
+}
+.add-paper-list {
+  padding: 16px;
+  display: grid;
+  gap: 8px;
+  max-height: 288px;
+  overflow-y: auto;
+}
+.add-paper-list-title {
+  font-size: 10px;
+  font-weight: 600;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 0 4px;
+}
+.add-paper-option {
+  width: 100%;
+  text-align: left;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  transition: all 150ms;
+  cursor: pointer;
+}
+.add-paper-option:hover {
+  border-color: #5138d6;
+  background: #f7f7fc;
+}
+.add-paper-option-copy {
+  min-width: 0;
+  padding-right: 8px;
+}
+.add-paper-option-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: #1e293b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.add-paper-option:hover .add-paper-option-name {
+  color: #5138d6;
+}
+.add-paper-option-meta {
+  margin-top: 2px;
+  font-size: 10px;
+  color: #64748b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.add-paper-status-wrap {
+  flex-shrink: 0;
+}
+.add-paper-added {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #16a36a;
+  background: #ecfdf5;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+.add-paper-added-icon {
+  font-size: 16px;
+}
+.add-paper-add-icon {
+  color: #cbd5e1;
+  font-size: 20px;
+}
+.add-paper-option:hover .add-paper-add-icon {
+  color: #5138d6;
+}
+.add-paper-footer {
+  padding: 12px;
+  background: #f7f7fc;
+  border-top: 1px solid #f1f5f9;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.add-paper-create,
+.add-paper-close {
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 150ms;
+}
+.add-paper-create {
+  color: #5138d6;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+}
+.add-paper-create:hover {
+  text-decoration: underline;
+}
+.add-paper-create-icon {
+  font-size: 16px;
+}
+.add-paper-close {
+  color: #64748b;
+  padding: 6px 12px;
+  border-radius: 8px;
+}
+.add-paper-close:hover {
+  color: #1e293b;
+}

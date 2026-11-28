@@ -1,0 +1,32 @@
+import { useState } from "react";
+
+export const useModalFeature = () => {
+  const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [manuscriptModalOpen, setManuscriptModalOpen] = useState(false);
+  const [addPaperModalOpen, setAddPaperModalOpen] = useState(false);
+  const [paperForProject, setPaperForProject] = useState(null);
+  const [citationModalOpen, setCitationModalOpen] = useState(false);
+
+  const openAddPaperModal = (paper) => {
+    setPaperForProject(paper);
+    setAddPaperModalOpen(true);
+  };
+
+  const closeAddPaperModal = () => {
+    setAddPaperModalOpen(false);
+    setPaperForProject(null);
+  };
+
+  return {
+    projectModalOpen,
+    setProjectModalOpen,
+    manuscriptModalOpen,
+    setManuscriptModalOpen,
+    addPaperModalOpen,
+    paperForProject,
+    openAddPaperModal,
+    closeAddPaperModal,
+    citationModalOpen,
+    setCitationModalOpen,
+  };
+};

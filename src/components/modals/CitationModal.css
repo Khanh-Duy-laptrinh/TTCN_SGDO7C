@@ -1,0 +1,104 @@
+.citation-format-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #f7f7fc;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(226,232,240,.8);
+}
+.citation-format-copy { display: flex; flex-direction: column; }
+.citation-format-title { font-size: 12px; font-weight: 600; color: #1e293b; }
+.citation-format-help { font-size: 11px; color: #64748b; }
+.citation-format-toggle {
+  display: inline-flex;
+  align-items: center;
+  background: #fff;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 1px 1px rgba(15,23,42,.04);
+  gap: 4px;
+}
+.citation-format-btn {
+  border: 0;
+  border-radius: 4px;
+  padding: 4px 12px;
+  font-size: 12px;
+  background: transparent;
+  color: #475569;
+  cursor: pointer;
+  transition: all 150ms;
+}
+.citation-format-btn-active { background: #5138d6; color: #fff; font-weight: 600; }
+.citation-format-btn-inactive { font-weight: 500; }
+.citation-format-btn-inactive:hover { color: #0f172a; }
+.citation-format-detail { font-size: 10px; opacity: .8; }
+.citation-search-wrap { position: relative; }
+.citation-search-icon {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  padding-left: 14px;
+  color: #94a3b8;
+  pointer-events: none;
+}
+.citation-search-icon .material-symbols-outlined { font-size: 18px; }
+.citation-search-input {
+  width: 100%;
+  background: #f7f7fc;
+  color: #1e293b;
+  padding: 10px 16px 10px 40px;
+  border-radius: 12px;
+  border: 1px solid #e5e5f0;
+  font-size: 12px;
+  outline: none;
+  transition: all 150ms;
+}
+.citation-search-input:focus { background: #fff; border-color: #5138d6; box-shadow: 0 0 0 1px #5138d6; }
+.citation-search-input::placeholder { color: #94a3b8; }
+.citation-papers { display: flex; flex-direction: column; gap: 10px; }
+.citation-papers-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+}
+.citation-papers-help { font-size: 11px; font-weight: 400; color: #94a3b8; }
+.citation-list { display: flex; flex-direction: column; gap: 8px; max-height: 240px; overflow-y: auto; padding-right: 4px; }
+.citation-paper {
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  cursor: pointer;
+  transition: all 150ms;
+  box-shadow: 0 1px 1px rgba(15,23,42,.04);
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  position: relative;
+  background: #fff;
+}
+.citation-paper-selected { border-color: #5138d6; background: rgba(81,56,214,.05); }
+.citation-paper-unselected:hover { border-color: rgba(81,56,214,.5); }
+.citation-radio { margin-top: 2px; color: #5138d6; }
+.citation-radio:focus { box-shadow: 0 0 0 1px #5138d6; }
+.citation-paper-content { flex: 1; min-width: 0; }
+.citation-paper-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.citation-paper-title { font-size: 12px; font-weight: 700; color: #0f172a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.citation-paper-tag { font-size: 10px; font-family: monospace; font-weight: 600; padding: 2px 6px; border-radius: 4px; flex-shrink: 0; }
+.citation-paper-cited { background: #dcfce7; color: #166534; }
+.citation-paper-new { background: #eef2ff; color: #5138d6; border: 1px solid #c7d2fe; }
+.citation-paper-meta { margin: 0; font-size: 11px; color: #475569; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.citation-paper-doi { font-family: monospace; color: #94a3b8; }
+.citation-preview { background: rgba(238,242,255,.5); padding: 12px; border-radius: 12px; border: 1px solid #e0e7ff; display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
+.citation-preview-label { color: #64748b; }
+.citation-preview-value { font-family: monospace; font-weight: 600; color: #5138d6; background: #fff; padding: 4px 10px; border-radius: 4px; border: 1px solid #c7d2fe; }
+.citation-modal-footer { padding: 14px 24px; background: #f8fafc; border-top: 1px solid #f1f5f9; display: flex; align-items: center; justify-content: space-between; }
+.citation-confirm-symbol { font-size: 16px; }

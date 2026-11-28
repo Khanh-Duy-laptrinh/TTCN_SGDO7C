@@ -1,0 +1,382 @@
+import { useState, useEffect, useCallback, useRef } from "react";
+import { useNavigate } from "react-router-dom";
+import { useApp } from "../../context/AppContext";
+import "./Modal.css";
+import "./ProjectMemberModal.css";
+const ProjectMemberModal = ({
+  isOpen,
+  onClose,
+  project,
+  onMemberCountChanged
+}) => {
+  const { showToast, user: currentUser } = useApp();
+  const navigate = useNavigate();
+  const isProjectOwner = Boolean(
+    project?.isOwner ||
+      (project?.ownerId &&
+        currentUser?.id &&
+        String(project.ownerId) === String(currentUser.id))
+  );
+  const [members, setMembers] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState(null);
+  const [emailInput, setEmailInput] = useState("");
+  const [isAdding, setIsAdding] = useState(false);
+  const [addError, setAddError] = useState(null);
+  const [removingId, setRemovingId] = useState(null);
+  const onMemberCountChangedRef = useRef(onMemberCountChanged);
+  useEffect(() => {
+    onMemberCountChangedRef.current = onMemberCountChanged;
+  }, [onMemberCountChanged]);
+  const fetchMembers = useCallback(async () => {
+    if (!project?.id) return;
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`http://localhost:8080/api/projects/${project.id}/members`, {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        credentials: "include"
+      });
+      if (!res.ok) {
+        const data2 = await res.json().catch(() => ({}));
+        throw new Error(data2.message || "Không thể tải danh sách thành viên");
+      }
+      const data = await res.json();
+      const list = Array.isArray(data) ? data : [];
+      setMembers(list);
+      if (onMemberCountChangedRef.current) {
+        onMemberCountChangedRef.current(list.length);
+      }
+    } catch (err) {
+      if (err instanceof Error) {
+        setErrorMsg(err.message);
+      } else {
+        setErrorMsg("Lỗi không xác định khi tải thành viên.");
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [project?.id]);
+  useEffect(() => {
+    if (isOpen) {
+      setEmailInput("");
+      setAddError(null);
+      fetchMembers();
+    }
+  }, [isOpen, fetchMembers]);
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isOpen, onClose]);
+  if (!isOpen) return null;
+  const handleAddMember = async (e) => {
+    e.preventDefault();
+    const email = emailInput.trim();
+    if (!email) {
+      setAddError("Vui lòng nhập địa chỉ email của thành viên cần thêm.");
+      return;
+    }
+    try {
+      setIsAdding(true);
+      setAddError(null);
+      const res = await fetch(`http://localhost:8080/api/projects/${project.id}/members`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        credentials: "include",
+        body: JSON.stringify({ email })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.message || "Không thể thêm thành viên vào dự án");
+      }
+      setEmailInput("");
+      showToast(`Đã thêm thành viên "${data.user_name || email}" vào dự án!`, "success");
+      await fetchMembers();
+    } catch (err) {
+      if (err instanceof Error) {
+        setAddError(err.message);
+      } else {
+        setAddError("Không thể thêm thành viên vào nhóm.");
+      }
+    } finally {
+      setIsAdding(false);
+    }
+  };
+  const handleRemoveMember = async (member) => {
+    if (member.is_owner) {
+      showToast("Không thể xóa chủ nhiệm đề tài khỏi dự án.", "error");
+      return;
+    }
+    const isSelfLeave =
+      Boolean(member.is_current) ||
+      currentUser?.id === String(member.user_id) ||
+      currentUser?.email === member.email;
+    const confirmMsg = isSelfLeave
+      ? "Bạn có chắc chắn muốn rời khỏi dự án nghiên cứu này?"
+      : `Bạn có chắc chắn muốn xóa "${member.user_name}" khỏi dự án này?`;
+    if (!window.confirm(confirmMsg)) {
+      return;
+    }
+    try {
+      setRemovingId(member.user_id);
+      const res = await fetch(
+        `http://localhost:8080/api/projects/${project.id}/members/${member.user_id}`,
+        {
+          method: "DELETE",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          credentials: "include"
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || "Không thể xóa thành viên khỏi dự án");
+      }
+      if (isSelfLeave) {
+        showToast("Bạn đã rời khỏi dự án thành công.", "info");
+        onClose();
+        navigate("/projects");
+        return;
+      }
+      showToast(`Đã xóa thành viên "${member.user_name}" khỏi dự án.`, "info");
+      await fetchMembers();
+    } catch (err) {
+      if (err instanceof Error) {
+        showToast(err.message, "error");
+      } else {
+        showToast("Có lỗi xảy ra khi xóa thành viên.", "error");
+      }
+    } finally {
+      setRemovingId(null);
+    }
+  };
+  return <div
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="modal-member-title"
+    className="modal-overlay"
+    onClick={(e) => {
+      if (e.target === e.currentTarget) {
+        onClose();
+      }
+    }}
+  >
+      <div className="modal-card modal-card-xl member-modal-card">
+        {
+    /* Modal Header */
+  }
+        <div className="modal-header">
+          <div className="modal-header-copy">
+            <div className="modal-header-icon">
+              <span className="material-symbols-outlined modal-header-icon-symbol">group</span>
+            </div>
+            <div>
+              <h3 id="modal-member-title" className="modal-title">
+                Quản lý thành viên nhóm nghiên cứu
+              </h3>
+              <p className="modal-subtitle">
+                {project.code} — {project.name}
+              </p>
+            </div>
+          </div>
+          <button
+    type="button"
+    onClick={onClose}
+    className="modal-close"
+    aria-label="Đóng"
+  >
+            <span className="material-symbols-outlined modal-close-symbol">close</span>
+          </button>
+        </div>
+
+        {
+    /* Modal Content - Scrollable */
+  }
+        <div className="member-modal-content">
+          {
+    /* Form Thêm thành viên (chỉ hiển thị với Chủ nhiệm đề tài) */
+  }
+          {isProjectOwner ? (
+            <div className="member-add-card">
+              <div className="member-add-heading">
+                <span className="member-add-title">
+                  <span className="material-symbols-outlined member-add-icon">person_add</span>
+                  Thêm thành viên vào nhóm
+                </span>
+                <span className="member-add-help">
+                  Nhập email của người dùng đã có tài khoản
+                </span>
+              </div>
+
+              <form onSubmit={handleAddMember} className="member-add-form">
+                <div className="member-email-wrap">
+                  <span className="material-symbols-outlined member-email-icon">
+                    mail
+                  </span>
+                  <input
+      type="email"
+      value={emailInput}
+      onChange={(e) => setEmailInput(e.target.value)}
+      placeholder="VD: nguyen.van.a@university.edu.vn"
+      className="member-email-input"
+    />
+                </div>
+                <button
+      type="submit"
+      disabled={isAdding || !emailInput.trim()}
+      className="member-add-button"
+    >
+                  {isAdding ? <>
+                      <span className="material-symbols-outlined member-loading-symbol">
+                        progress_activity
+                      </span>
+                      <span>Đang thêm...</span>
+                    </> : <>
+                      <span className="material-symbols-outlined member-add-symbol">add</span>
+                      <span>Thêm</span>
+                    </>}
+                </button>
+              </form>
+
+              {addError && <div className="member-add-error">
+                  <span className="material-symbols-outlined">error</span>
+                  <span>{addError}</span>
+                </div>}
+            </div>
+          ) : (
+            <div className="member-add-card">
+              <span className="member-add-help">
+                Chỉ Chủ nhiệm đề tài mới có quyền thêm hoặc xóa thành viên khác khỏi dự án.
+              </span>
+            </div>
+          )}
+
+          {
+    /* Danh sách thành viên hiện tại */
+  }
+          <div>
+            <div className="member-list-heading">
+              <h4 className="member-list-title">
+                Danh sách thành viên ({members.length})
+              </h4>
+              <span className="member-list-help">
+                Tất cả thành viên có quyền truy cập đề tài
+              </span>
+            </div>
+
+            {loading ? <div className="member-state-loading">
+                <span className="material-symbols-outlined member-state-loading-icon">
+                  progress_activity
+                </span>
+                <p className="member-loading-text">Đang tải danh sách thành viên...</p>
+              </div> : errorMsg ? <div className="member-state-error">
+                {errorMsg}
+              </div> : members.length === 0 ? <div className="member-state-empty">
+                Chưa có thành viên nào trong đề tài.
+              </div> : <div className="member-list">
+                {members.map((m) => {
+    const initial = (m.user_name || "U")[0].toUpperCase();
+    const isCurrent = Boolean(m.is_current) || currentUser?.id === String(m.user_id) || currentUser?.email === m.email;
+    const canRemove = !m.is_owner && (isProjectOwner || isCurrent);
+    return <div
+      key={m.id}
+      className="member-row"
+    >
+                      <div className="member-person">
+                        {
+      /* Avatar */
+    }
+                        {m.avatar_url ? <img
+      src={m.avatar_url}
+      alt={m.user_name}
+      className="member-avatar"
+    /> : <div
+      className={`member-avatar member-avatar-fallback ${m.is_owner ? "member-avatar-owner" : "member-avatar-member"}`}
+    >
+                            {initial}
+                          </div>}
+
+                        {
+      /* Info */
+    }
+                        <div className="member-info">
+                          <div className="member-name-line">
+                            <span className="member-name">
+                              {m.user_name}
+                            </span>
+                            {isCurrent && <span className="member-you">
+                                Bạn
+                              </span>}
+                            {m.is_owner ? <span className="member-owner">
+                                <span className="material-symbols-outlined member-owner-icon">star</span>
+                                Chủ nhiệm đề tài
+                              </span> : <span className="member-role">
+                                {m.role_name || "Thành viên"}
+                              </span>}
+                          </div>
+                          <div className="member-contact">
+                            <span className="member-email">{m.email}</span>
+                            {m.joined_at && <>
+                                <span className="member-dot">•</span>
+                                <span className="member-joined">Tham gia: {m.joined_at}</span>
+                              </>}
+                          </div>
+                        </div>
+                      </div>
+
+                      {
+      /* Actions */
+    }
+                      <div>
+                        {m.is_owner ? <span className="member-owner-label">
+                            Người tạo
+                          </span> : canRemove ? <button
+      type="button"
+      onClick={() => handleRemoveMember(m)}
+      disabled={removingId === m.user_id}
+      className="member-remove"
+      title={isCurrent && !isProjectOwner ? "Rời khỏi dự án" : "Xóa thành viên khỏi dự án"}
+    >
+                            {removingId === m.user_id ? <span className="material-symbols-outlined member-remove-loading">
+                                progress_activity
+                              </span> : <span className="material-symbols-outlined">
+                                {isCurrent && !isProjectOwner ? "logout" : "person_remove"}
+                              </span>}
+                          </button> : null}
+                      </div>
+                    </div>;
+  })}
+              </div>}
+          </div>
+        </div>
+
+        {
+    /* Modal Footer */
+  }
+        <div className="member-modal-footer">
+          <button
+    type="button"
+    onClick={onClose}
+    className="member-modal-close-button"
+  >
+            Đóng
+          </button>
+        </div>
+      </div>
+    </div>;
+};
+export {
+  ProjectMemberModal
+};

@@ -1,0 +1,30 @@
+.app-layout {
+  min-height: 100vh;
+  height: 100%;
+  background: #f7f7fc;
+  color: #1e293b;
+  display: flex;
+  flex-direction: column;
+  font-family: inherit;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-layout-content {
+  position: relative;
+  margin-left: 248px;
+  width: calc(100% - 248px);
+  padding-top: 64px;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  background: #f7f7fc;
+  transition: all 200ms;
+}
+
+.app-layout-main {
+  flex: 1;
+  height: 100%;
+  overflow-y: auto;
+  background: #f7f7fc;
+}
