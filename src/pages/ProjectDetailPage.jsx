@@ -224,6 +224,50 @@ const ProjectDetailPage = () => {
     }
   }, [project, showToast]);
 
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Chuyển nhanh trạng thái Tạm dừng (ON_HOLD) / Kích hoạt lại (ACTIVE)
+  // - Cách hoạt động : Chỉ Chủ nhiệm đề tài thực hiện; gọi PUT /api/projects/:id cập nhật status
+  // - Lưu ý          : Khi dự án sang ON_HOLD sẽ khóa toàn bộ thao tác Kanban sang Chỉ xem
+  // --------------------------------------------------------------------------
+  const handleToggleHoldProject = useCallback(async () => {
+    if (!project || !project.isOwner) return;
+    if (project.status !== "ACTIVE" && project.status !== "ON_HOLD") return;
+
+    const nextStatus = project.status === "ACTIVE" ? "ON_HOLD" : "ACTIVE";
+    const confirmText =
+      nextStatus === "ON_HOLD"
+        ? `Bạn có chắc chắn muốn Tạm dừng dự án "${project.name}"? Bảng công việc sẽ chuyển sang chế độ Chỉ xem.`
+        : `Bạn muốn kích hoạt lại dự án "${project.name}" sang trạng thái Đang tiến hành?`;
+    if (!window.confirm(confirmText)) return;
+
+    try {
+      const res = await fetch(`${API_BASE}/api/projects/${project.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || "Không thể đổi trạng thái dự án.");
+      }
+      const updated = toProject(data);
+      setProject(updated);
+      syncProjectToSession(updated);
+      showToast(
+        nextStatus === "ON_HOLD"
+          ? "Đã tạm dừng dự án — bảng công việc chuyển sang Chỉ xem."
+          : "Đã kích hoạt lại dự án sang Đang tiến hành!",
+        nextStatus === "ON_HOLD" ? "info" : "success",
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Lỗi khi cập nhật trạng thái dự án.",
+        "error",
+      );
+    }
+  }, [project, showToast]);
+
   const handleMemberCountChanged = useCallback((newCount) => {
     setProject((prev) => {
       if (!prev || prev.membersCount === newCount) return prev;
@@ -454,12 +498,17 @@ const ProjectDetailPage = () => {
         {/* Progress & Metadata Bar */}
         <div className="project-hero-footer">
           <div className="project-hero-stats">
-            <div className="project-hero-stat-item">
-              <span className="project-hero-stat-label">Thành viên</span>
+            <button
+              type="button"
+              onClick={() => setMemberModalOpen(true)}
+              className="project-hero-stat-btn"
+              title="Bấm để xem danh sách thành viên tham gia"
+            >
+              <span className="project-hero-stat-label">Thành viên tham gia</span>
               <span className="project-hero-stat-value">
-                {project.membersCount} nhà nghiên cứu
+                {project.membersCount} thành viên
               </span>
-            </div>
+            </button>
             <div className="project-hero-stat-item">
               <span className="project-hero-stat-label">
                 Tài liệu tham khảo
@@ -475,6 +524,17 @@ const ProjectDetailPage = () => {
                 {project.manuscriptsCount || projectManuscripts.length} bản thảo
               </span>
             </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab("tasks")}
+              className="project-hero-stat-btn"
+              title="Mở bảng Kanban công việc"
+            >
+              <span className="project-hero-stat-label">Công việc</span>
+              <span className="project-hero-stat-value">
+                {project.completedTasks || 0}/{project.totalTasks || 0} hoàn thành
+              </span>
+            </button>
           </div>
 
           {/* Action Toolbar */}
@@ -521,6 +581,30 @@ const ProjectDetailPage = () => {
                   </span>
                   <span>Chỉnh sửa</span>
                 </button>
+                {(project.status === "ACTIVE" || project.status === "ON_HOLD") && (
+                  <button
+                    type="button"
+                    onClick={handleToggleHoldProject}
+                    className="project-btn-secondary"
+                    title={
+                      project.status === "ACTIVE"
+                        ? "Tạm dừng dự án (khóa chỉnh sửa bảng công việc)"
+                        : "Kích hoạt lại dự án về Đang tiến hành"
+                    }
+                  >
+                    <span
+                      className="material-symbols-outlined"
+                      style={{ fontSize: "16px" }}
+                    >
+                      {project.status === "ACTIVE"
+                        ? "pause_circle"
+                        : "play_circle"}
+                    </span>
+                    <span>
+                      {project.status === "ACTIVE" ? "Tạm dừng" : "Mở lại"}
+                    </span>
+                  </button>
+                )}
                 {project.status !== "ARCHIVED" && (
                   <button
                     type="button"

@@ -2,9 +2,17 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { useApp } from "../../context/AppContext";
 import { API_BASE } from "../../context/features/useProjectFeature";
 import {
+  getMemberColor,
+  buildMemberColorMap,
+  buildMemberDisplayNameMap,
+  getMemberDisplayName,
+} from "../../utils/memberColors";
+import {
   ProjectTaskModal,
   TASK_TYPE_OPTIONS,
+  PRIORITY_OPTIONS,
 } from "../modals/ProjectTaskModal";
+import "../modals/Modal.css";
 import "./ProjectTaskKanban.css";
 
 const KANBAN_COLUMNS = [
@@ -18,6 +26,13 @@ const KANBAN_COLUMNS = [
   { key: "DONE", label: "Đã hoàn thành", dotClass: "kanban-dot-done" },
 ];
 
+const PRIORITY_BADGE_CLASS = {
+  URGENT: "kanban-priority-urgent",
+  HIGH: "kanban-priority-high",
+  MEDIUM: "kanban-priority-medium",
+  LOW: "kanban-priority-low",
+};
+
 const formatDateShort = (dateStr) => {
   if (!dateStr) return "Chưa đặt";
   const parts = String(dateStr).split("-");
@@ -26,22 +41,25 @@ const formatDateShort = (dateStr) => {
 };
 
 // --------------------------------------------------------------------------
-// [CƠ CHẾ]: Bảng Kanban 4 cột quản lý công việc thành viên trong dự án
-// - Cách hoạt động : Tải danh sách task từ GET /api/projects/:id/tasks, phân nhóm theo
-//                    4 trạng thái (TODO/IN_PROGRESS/REVIEW/DONE) và hiển thị thao tác
-//                    theo đúng vai trò (Owner/Assignee/Thành viên) và trạng thái dự án
-// - Lưu ý          : Tự động đồng bộ ngược tiến độ % lên Hero Card sau mỗi thay đổi
+// [CƠ CHẾ]: Bảng Kanban Kéo-Thả 4 cột chuẩn Doanh nghiệp cho Dự án NCKH
+// - Cách hoạt động :
+//   + Tải task theo phân quyền (Owner thấy 100%, Member chỉ thấy task được giao)
+//   + Hiển thị thanh Workload màu định danh từng thành viên để lọc nhanh
+//   + Hỗ trợ kéo-thả HTML5 Drag & Drop kèm kiểm tra quyền thả và Optimistic UI
+//   + Bấm vào tên công việc mở Modal 2 cột (Subtasks, Minh chứng, Thảo luận)
+// - Lưu ý          : Tự động đồng bộ tiến độ % dự án lên Hero Card sau mỗi thay đổi
 // --------------------------------------------------------------------------
 export const ProjectTaskKanban = ({
   project,
   refreshSignal = 0,
   onProgressSync,
 }) => {
-  const { showToast } = useApp();
+  const { showToast, user: currentUser } = useApp();
   const isOwner = Boolean(project?.isOwner);
   const isProjectActive = project?.status === "ACTIVE";
 
   const [tasks, setTasks] = useState([]);
+  const [members, setMembers] = useState([]);
   const [summary, setSummary] = useState({
     totalTasks: project?.totalTasks || 0,
     doneTasks: project?.completedTasks || 0,
@@ -53,13 +71,25 @@ export const ProjectTaskKanban = ({
   const [errorMsg, setErrorMsg] = useState(null);
   const [busyTaskId, setBusyTaskId] = useState(null);
 
-  // Bộ lọc hiển thị trên bảng Kanban
+  // Bộ lọc Kanban
   const [searchKeyword, setSearchKeyword] = useState("");
   const [typeFilter, setTypeFilter] = useState("ALL");
-  const [scopeFilter, setScopeFilter] = useState("ALL");
+  const [priorityFilter, setPriorityFilter] = useState("ALL");
+  const [selectedMemberId, setSelectedMemberId] = useState("ALL");
   const [showCancelled, setShowCancelled] = useState(false);
 
-  // State điều khiển Modal Tạo / Sửa / Chi tiết Minh chứng
+  // State Kéo-Thả (HTML5 Drag & Drop)
+  const [draggingTask, setDraggingTask] = useState(null);
+  const [dragOverColumn, setDragOverColumn] = useState(null);
+
+  // Hộp thoại nhập lý do trả bài khi Owner kéo REVIEW -> IN_PROGRESS
+  const [revisionPrompt, setRevisionPrompt] = useState({
+    isOpen: false,
+    task: null,
+    note: "",
+  });
+
+  // State Modal Tạo / Sửa / Chi tiết 2 cột
   const [modalState, setModalState] = useState({
     isOpen: false,
     mode: "create",
@@ -77,32 +107,52 @@ export const ProjectTaskKanban = ({
         const params = new URLSearchParams({
           include_cancelled: showCancelled ? "true" : "false",
         });
-        const res = await fetch(
-          `${API_BASE}/api/projects/${project.id}/tasks?${params.toString()}`,
-          {
+        const [taskRes, memberRes] = await Promise.all([
+          fetch(
+            `${API_BASE}/api/projects/${project.id}/tasks?${params.toString()}`,
+            {
+              method: "GET",
+              headers: { "Content-Type": "application/json" },
+              credentials: "include",
+            },
+          ),
+          fetch(`${API_BASE}/api/projects/${project.id}/members`, {
             method: "GET",
             headers: { "Content-Type": "application/json" },
             credentials: "include",
-          },
-        );
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
+          }),
+        ]);
+
+        const taskData = await taskRes.json().catch(() => ({}));
+        if (!taskRes.ok) {
           throw new Error(
-            data.message || "Không thể tải danh sách công việc của dự án.",
+            taskData.message || "Không thể tải danh sách công việc của dự án.",
           );
         }
 
-        const nextTasks = Array.isArray(data.tasks) ? data.tasks : [];
+        if (memberRes.ok) {
+          const memberList = await memberRes.json().catch(() => []);
+          setMembers(Array.isArray(memberList) ? memberList : []);
+        }
+
+        const nextTasks = Array.isArray(taskData.tasks) ? taskData.tasks : [];
         const nextSummary = {
-          totalTasks: Number(data.total_tasks) || 0,
-          doneTasks: Number(data.done_tasks) || 0,
-          overdueTasks: Number(data.overdue_tasks) || 0,
-          cancelledTasks: Number(data.cancelled_tasks) || 0,
-          progress: Number(data.progress) || 0,
+          totalTasks: Number(taskData.total_tasks) || 0,
+          doneTasks: Number(taskData.done_tasks) || 0,
+          overdueTasks: Number(taskData.overdue_tasks) || 0,
+          cancelledTasks: Number(taskData.cancelled_tasks) || 0,
+          progress: Number(taskData.progress) || 0,
         };
 
         setTasks(nextTasks);
         setSummary(nextSummary);
+        setModalState((prev) => {
+          if (!prev.isOpen || prev.mode !== "detail" || !prev.task?.id) {
+            return prev;
+          }
+          const refreshed = nextTasks.find((item) => item.id === prev.task.id);
+          return refreshed ? { ...prev, task: refreshed } : prev;
+        });
         if (onProgressSync) {
           onProgressSync(nextSummary);
         }
@@ -127,49 +177,126 @@ export const ProjectTaskKanban = ({
     fetchTasks();
   }, [fetchTasks, refreshSignal]);
 
-  const handleClaimTask = async (task) => {
-    if (!isProjectActive || busyTaskId) return;
-    try {
-      setBusyTaskId(task.id);
-      const res = await fetch(
-        `${API_BASE}/api/projects/${project.id}/tasks/${task.id}/claim`,
-        {
-          method: "POST",
-          credentials: "include",
-        },
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.message || "Không thể nhận công việc.");
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Tự động đồng bộ bảng Kanban khi chuyển cửa sổ hoặc mỗi 10 giây
+  // - Cách hoạt động : Chỉ gọi fetchTasks({ silent: true }) khi tab đang hiển thị
+  // - Lưu ý          : Giúp các thành viên làm chung task thấy thẻ đổi cột không cần F5
+  // --------------------------------------------------------------------------
+  useEffect(() => {
+    if (!project?.id) return undefined;
+
+    const handleWindowFocus = () => {
+      if (document.visibilityState === "visible") {
+        fetchTasks({ silent: true });
       }
-      showToast(
-        `Bạn đã nhận việc "${data.title}" — chuyển sang Đang thực hiện.`,
-        "success",
+    };
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        fetchTasks({ silent: true });
+      }
+    }, 10000);
+
+    window.addEventListener("focus", handleWindowFocus);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", handleWindowFocus);
+    };
+  }, [project?.id, fetchTasks]);
+
+  // Bảng ánh xạ màu riêng tuần tự theo danh sách thành viên trong dự án (tránh trùng tông màu)
+  const memberColorMap = useMemo(
+    () => buildMemberColorMap(members),
+    [members],
+  );
+
+  // Bảng tên hiển thị khử trùng: nếu trong dự án có >= 2 người trùng tên sẽ gắn (tiền_tố_email)
+  const memberDisplayNameMap = useMemo(
+    () => buildMemberDisplayNameMap(members),
+    [members],
+  );
+
+  // Tính tải công việc cho từng thành viên trên thanh Workload (Owner xem tổng thể)
+  const memberWorkloads = useMemo(() => {
+    const validTasks = tasks.filter((t) => t.status !== "CANCELLED");
+    return members.map((m) => {
+      const assigned = validTasks.filter((t) =>
+        (t.assignees || []).some((a) => a.user_id === m.user_id),
       );
-      setModalState((prev) =>
-        prev.isOpen && prev.task?.id === data.id
-          ? { ...prev, task: data }
-          : prev,
-      );
-      await fetchTasks({ silent: true });
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : "Không thể nhận việc.",
-        "error",
-      );
-    } finally {
-      setBusyTaskId(null);
-    }
+      const done = assigned.filter((t) => t.status === "DONE").length;
+      const overdue = assigned.filter((t) => t.is_overdue).length;
+      return {
+        ...m,
+        total: assigned.length,
+        done,
+        overdue,
+      };
+    });
+  }, [members, tasks]);
+
+  const canDragTask = (task) => {
+    if (!isProjectActive || busyTaskId) return false;
+    if (task.status === "CANCELLED") return false;
+    if (isOwner) return true;
+    return Boolean(task.is_assignee && task.status !== "DONE");
   };
 
-  const handleStatusChange = async (task, nextStatus) => {
+  // Kiểm tra điều kiện hợp lệ trước khi thả thẻ vào cột đích
+  const checkDropEligibility = (task, targetStatus) => {
+    if (!task || task.status === targetStatus) {
+      return { allowed: false, reason: "" };
+    }
+    if (!isProjectActive) {
+      return {
+        allowed: false,
+        reason: "Dự án hiện không ở trạng thái ACTIVE.",
+      };
+    }
+
+    if (!isOwner) {
+      if (targetStatus === "DONE" || task.status === "DONE") {
+        return {
+          allowed: false,
+          reason:
+            "Chỉ Chủ nhiệm đề tài mới có quyền nghiệm thu công việc sang cột Đã hoàn thành.",
+        };
+      }
+      if (
+        targetStatus === "REVIEW" &&
+        (task.subtasks_count || 0) > 0 &&
+        (task.completed_subtasks_count || 0) < (task.subtasks_count || 0)
+      ) {
+        return {
+          allowed: false,
+          reason: `Chưa hoàn thành toàn bộ công việc nhỏ (${task.completed_subtasks_count}/${task.subtasks_count}), không thể chuyển sang Chờ nghiệm thu.`,
+        };
+      }
+    }
+
+    return { allowed: true, reason: "" };
+  };
+
+  const executeStatusTransition = async (
+    task,
+    nextStatus,
+    revisionNote = "",
+  ) => {
     if (!isProjectActive || busyTaskId) return;
+
     if (nextStatus === "CANCELLED") {
       const confirmed = window.confirm(
         `Bạn có chắc chắn muốn hủy công việc "${task.title}" không? Công việc đã hủy sẽ không tính vào mẫu số tiến độ dự án.`,
       );
       if (!confirmed) return;
     }
+
+    // Optimistic UI: chuyển cột tạm thời để kéo-thả mượt tức thì
+    const previousTasks = tasks;
+    setTasks((prev) =>
+      prev.map((item) =>
+        item.id === task.id ? { ...item, status: nextStatus } : item,
+      ),
+    );
 
     try {
       setBusyTaskId(task.id);
@@ -179,7 +306,10 @@ export const ProjectTaskKanban = ({
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           credentials: "include",
-          body: JSON.stringify({ status: nextStatus }),
+          body: JSON.stringify({
+            status: nextStatus,
+            revision_note: revisionNote.trim(),
+          }),
         },
       );
       const data = await res.json().catch(() => ({}));
@@ -189,13 +319,13 @@ export const ProjectTaskKanban = ({
 
       const toastMsgMap = {
         IN_PROGRESS:
-          task.status === "REVIEW"
-            ? "Đã trả công việc về trạng thái Đang thực hiện để chỉnh sửa."
+          task.status === "REVIEW" && isOwner
+            ? "Đã trả công việc về Đang thực hiện để chỉnh sửa."
             : "Công việc đã chuyển sang Đang thực hiện.",
-        REVIEW: "Đã nộp công việc chờ Chủ nhiệm đề tài nghiệm thu!",
-        DONE: "Đã duyệt hoàn thành và kết toán công việc!",
+        REVIEW: "Đã chuyển công việc sang Chờ nghiệm thu!",
+        DONE: "Đã nghiệm thu và hoàn thành 100% công việc!",
         CANCELLED: "Đã hủy công việc.",
-        TODO: "Đã mở lại công việc về trạng thái Chờ thực hiện.",
+        TODO: "Đã chuyển công việc về Chờ thực hiện.",
       };
       showToast(
         toastMsgMap[nextStatus] || "Đã cập nhật trạng thái công việc.",
@@ -209,6 +339,8 @@ export const ProjectTaskKanban = ({
       );
       await fetchTasks({ silent: true });
     } catch (err) {
+      // Hoàn trả lại vị trí cũ nếu API báo lỗi
+      setTasks(previousTasks);
       showToast(
         err instanceof Error ? err.message : "Lỗi khi chuyển trạng thái.",
         "error",
@@ -216,6 +348,66 @@ export const ProjectTaskKanban = ({
     } finally {
       setBusyTaskId(null);
     }
+  };
+
+  // --- Drag & Drop Event Handlers ---
+  const handleDragStart = (e, task) => {
+    if (!canDragTask(task)) {
+      e.preventDefault();
+      return;
+    }
+    setDraggingTask(task);
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", String(task.id));
+  };
+
+  const handleDragOverColumn = (e, colKey) => {
+    if (!draggingTask) return;
+    e.preventDefault();
+    // Luôn đặt dropEffect = "move" để trình duyệt luôn cho phép chạy onDrop hiển thị Toast báo lỗi khi bị cấm
+    e.dataTransfer.dropEffect = "move";
+    if (dragOverColumn !== colKey) {
+      setDragOverColumn(colKey);
+    }
+  };
+
+  const handleDropOnColumn = async (e, colKey) => {
+    e.preventDefault();
+    const dragged = draggingTask;
+    setDraggingTask(null);
+    setDragOverColumn(null);
+
+    if (!dragged || dragged.status === colKey) return;
+
+    const check = checkDropEligibility(dragged, colKey);
+    if (!check.allowed) {
+      if (check.reason) {
+        showToast(check.reason, "error");
+      }
+      return;
+    }
+
+    // Nếu Owner kéo trả bài từ REVIEW -> IN_PROGRESS: mở hộp nhập lý do chỉnh sửa
+    if (isOwner && dragged.status === "REVIEW" && colKey === "IN_PROGRESS") {
+      setRevisionPrompt({ isOpen: true, task: dragged, note: "" });
+      return;
+    }
+
+    await executeStatusTransition(dragged, colKey);
+  };
+
+  const handleDragEnd = () => {
+    setDraggingTask(null);
+    setDragOverColumn(null);
+  };
+
+  const handleConfirmRevision = async (e) => {
+    e.preventDefault();
+    if (!revisionPrompt.task) return;
+    const targetTask = revisionPrompt.task;
+    const note = revisionPrompt.note;
+    setRevisionPrompt({ isOpen: false, task: null, note: "" });
+    await executeStatusTransition(targetTask, "IN_PROGRESS", note);
   };
 
   const handleTaskSavedFromModal = async (savedTask) => {
@@ -231,26 +423,32 @@ export const ProjectTaskKanban = ({
     const keyword = searchKeyword.trim().toLowerCase();
     return tasks.filter((t) => {
       if (typeFilter !== "ALL" && t.task_type !== typeFilter) return false;
-
-      if (scopeFilter === "MINE" && !t.is_assignee) return false;
-      if (scopeFilter === "OPEN" && !t.can_claim) return false;
-      if (scopeFilter === "INDIVIDUAL" && t.work_mode !== "INDIVIDUAL") {
+      if (priorityFilter !== "ALL" && t.priority !== priorityFilter) {
         return false;
       }
-      if (scopeFilter === "GROUP" && t.work_mode !== "GROUP") return false;
-
+      if (
+        isOwner &&
+        selectedMemberId !== "ALL" &&
+        !(t.assignees || []).some(
+          (a) => String(a.user_id) === String(selectedMemberId),
+        )
+      ) {
+        return false;
+      }
       if (keyword) {
         const hay = `${t.title} ${t.description || ""}`.toLowerCase();
         if (!hay.includes(keyword)) return false;
       }
       return true;
     });
-  }, [tasks, searchKeyword, typeFilter, scopeFilter]);
+  }, [tasks, searchKeyword, typeFilter, priorityFilter, isOwner, selectedMemberId]);
 
   const cancelledTasksList = useMemo(
     () => filteredTasks.filter((t) => t.status === "CANCELLED"),
     [filteredTasks],
   );
+
+  const currentUserColor = getMemberColor(currentUser?.id, memberColorMap);
 
   return (
     <div className="project-tab-pane">
@@ -265,13 +463,79 @@ export const ProjectTaskKanban = ({
             </span>
             <span>
               Dự án hiện không ở trạng thái Đang tiến hành (ACTIVE). Bảng công
-              việc đang ở chế độ Chỉ xem — không thể tạo mới, nhận việc hoặc
-              chuyển trạng thái.
+              việc đang ở chế độ Chỉ xem — không thể giao việc, kéo thẻ hoặc
+              bình luận.
             </span>
           </div>
         )}
 
-        {/* Thanh công cụ lọc và nút tạo task (chỉ Owner khi dự án ACTIVE) */}
+        {/* Thanh Workload & Màu Định danh Thành viên */}
+        {isOwner ? (
+          <div className="kanban-workload-bar">
+            <span className="kanban-workload-label">Thành viên:</span>
+            <button
+              type="button"
+              onClick={() => setSelectedMemberId("ALL")}
+              className={`kanban-member-filter-chip ${selectedMemberId === "ALL" ? "is-active" : ""}`}
+            >
+              <span>Tất cả ({tasks.filter((t) => t.status !== "CANCELLED").length})</span>
+            </button>
+            {memberWorkloads.map((m) => {
+              const color = getMemberColor(m.user_id, memberColorMap);
+              const isSelected = String(selectedMemberId) === String(m.user_id);
+              return (
+                <button
+                  key={m.user_id}
+                  type="button"
+                  onClick={() =>
+                    setSelectedMemberId(isSelected ? "ALL" : String(m.user_id))
+                  }
+                  className={`kanban-member-filter-chip ${isSelected ? "is-active" : ""}`}
+                  style={{
+                    backgroundColor: color.bg,
+                    color: color.text,
+                    borderColor: color.border,
+                  }}
+                >
+                  <span
+                    className="kanban-member-dot"
+                    style={{ backgroundColor: color.dot }}
+                  />
+                  <span>
+                    {getMemberDisplayName(m, memberDisplayNameMap)}
+                    {m.is_owner ? " (CN)" : ""}
+                  </span>
+                  <span className="kanban-member-stat">
+                    {m.done}/{m.total}
+                  </span>
+                  {m.overdue > 0 && (
+                    <span className="kanban-member-overdue">
+                      ({m.overdue} trễ)
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="kanban-member-notice">
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <span
+                className="kanban-member-dot"
+                style={{ backgroundColor: currentUserColor.dot }}
+              />
+              <span>
+                Bạn đang xem <strong>các công việc được giao cho mình</strong> (
+                {tasks.filter((t) => t.status !== "CANCELLED").length} công việc).
+              </span>
+            </div>
+            <span style={{ fontSize: "11px", color: "#64748b" }}>
+              Kéo thẻ giữa 3 cột đầu • Bấm tên thẻ để tích việc nhỏ, gắn minh chứng &amp; thảo luận
+            </span>
+          </div>
+        )}
+
+        {/* Thanh công cụ lọc và nút Giao công việc mới (chỉ Owner khi ACTIVE) */}
         <div className="kanban-toolbar">
           <div className="kanban-filters">
             <input
@@ -285,9 +549,9 @@ export const ProjectTaskKanban = ({
               value={typeFilter}
               onChange={(e) => setTypeFilter(e.target.value)}
               className="kanban-select"
-              aria-label="Lọc theo loại công việc"
+              aria-label="Lọc theo công đoạn Systematic Review"
             >
-              <option value="ALL">Tất cả loại việc</option>
+              <option value="ALL">Tất cả công đoạn</option>
               {TASK_TYPE_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.label}
@@ -295,16 +559,17 @@ export const ProjectTaskKanban = ({
               ))}
             </select>
             <select
-              value={scopeFilter}
-              onChange={(e) => setScopeFilter(e.target.value)}
+              value={priorityFilter}
+              onChange={(e) => setPriorityFilter(e.target.value)}
               className="kanban-select"
-              aria-label="Lọc theo hình thức phân công"
+              aria-label="Lọc theo mức độ ưu tiên"
             >
-              <option value="ALL">Mọi công việc</option>
-              <option value="MINE">Việc của tôi</option>
-              <option value="OPEN">Task mở còn chỗ</option>
-              <option value="INDIVIDUAL">Làm cá nhân</option>
-              <option value="GROUP">Làm theo nhóm</option>
+              <option value="ALL">Mọi độ ưu tiên</option>
+              {PRIORITY_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  Ưu tiên: {opt.label}
+                </option>
+              ))}
             </select>
             <label className="kanban-toggle-label">
               <input
@@ -335,16 +600,29 @@ export const ProjectTaskKanban = ({
           )}
         </div>
 
-        {/* Thống kê nhanh */}
+        {/* Thống kê tổng dự án & Hướng dẫn kéo-thả */}
         <div className="kanban-summary-strip">
-          <span className="kanban-summary-item">
-            Tiến độ kết toán: <strong>{summary.progress}%</strong> (
-            {summary.doneTasks}/{summary.totalTasks} công việc hợp lệ)
-          </span>
-          <span
-            className={`kanban-summary-item ${summary.overdueTasks > 0 ? "is-overdue" : ""}`}
-          >
-            Quá hạn: <strong>{summary.overdueTasks}</strong>
+          <div className="kanban-summary-left">
+            <span className="kanban-summary-item">
+              Tiến độ chung dự án: <strong>{summary.progress}%</strong> (
+              {summary.doneTasks}/{summary.totalTasks} công việc hoàn thành)
+            </span>
+            <span
+              className={`kanban-summary-item ${summary.overdueTasks > 0 ? "is-overdue" : ""}`}
+            >
+              Quá hạn toàn dự án: <strong>{summary.overdueTasks}</strong>
+            </span>
+          </div>
+          <span className="kanban-drag-tip">
+            <span
+              className="material-symbols-outlined"
+              style={{ fontSize: "14px" }}
+            >
+              drag_indicator
+            </span>
+            <span>
+              Kéo thả thẻ giữa các cột • Bấm tên thẻ để đính kèm &amp; bình luận
+            </span>
           </span>
         </div>
 
@@ -358,14 +636,37 @@ export const ProjectTaskKanban = ({
           </div>
         ) : (
           <>
-            {/* Bảng Kanban 4 cột */}
+            {/* Bảng Kanban Kéo-Thả 4 cột */}
             <div className="kanban-board">
               {KANBAN_COLUMNS.map((col) => {
                 const colTasks = filteredTasks.filter(
                   (t) => t.status === col.key,
                 );
+                const isDragTarget =
+                  draggingTask &&
+                  dragOverColumn === col.key &&
+                  draggingTask.status !== col.key;
+                const dropCheck = isDragTarget
+                  ? checkDropEligibility(draggingTask, col.key)
+                  : null;
+                const colDropClass = isDragTarget
+                  ? dropCheck.allowed
+                    ? "is-drop-valid"
+                    : "is-drop-forbidden"
+                  : "";
+
                 return (
-                  <section key={col.key} className="kanban-column">
+                  <section
+                    key={col.key}
+                    onDragOver={(e) => handleDragOverColumn(e, col.key)}
+                    onDragLeave={() => {
+                      if (dragOverColumn === col.key) {
+                        setDragOverColumn(null);
+                      }
+                    }}
+                    onDrop={(e) => handleDropOnColumn(e, col.key)}
+                    className={`kanban-column ${colDropClass}`}
+                  >
                     <header className="kanban-column-header">
                       <div className="kanban-column-title-wrap">
                         <span
@@ -381,36 +682,43 @@ export const ProjectTaskKanban = ({
                     <div className="kanban-column-body">
                       {colTasks.length === 0 ? (
                         <div className="kanban-column-empty">
-                          Chưa có công việc ở mục này.
+                          {isDragTarget
+                            ? dropCheck.allowed
+                              ? "Thả thẻ vào đây"
+                              : "Không đủ quyền thả vào cột này"
+                            : "Chưa có công việc ở mục này."}
                         </div>
                       ) : (
                         colTasks.map((task) => {
-                          const isBusy = busyTaskId === task.id;
+                          const draggable = canDragTask(task);
+                          const isDraggingThis = draggingTask?.id === task.id;
                           const isFrozen =
                             task.status === "DONE" ||
                             task.status === "CANCELLED";
                           const assignees = task.assignees || [];
                           const mediaCount = (task.media || []).length;
+                          const priorityClass =
+                            PRIORITY_BADGE_CLASS[task.priority] ||
+                            "kanban-priority-medium";
 
                           return (
                             <article
                               key={task.id}
-                              className={`kanban-card ${task.is_overdue ? "is-overdue" : ""}`}
+                              draggable={draggable}
+                              onDragStart={(e) => handleDragStart(e, task)}
+                              onDragEnd={handleDragEnd}
+                              className={`kanban-card ${draggable ? "is-draggable" : ""} ${isDraggingThis ? "is-dragging" : ""} ${task.is_overdue ? "is-overdue" : ""}`}
                             >
                               <div className="kanban-card-top">
                                 <div className="kanban-card-tags">
+                                  <span
+                                    className={`kanban-priority-badge ${priorityClass}`}
+                                  >
+                                    {task.priority_label || "Trung bình"}
+                                  </span>
                                   <span className="kanban-tag kanban-tag-type">
                                     {task.task_type_label}
                                   </span>
-                                  <span className="kanban-tag kanban-tag-mode">
-                                    {task.work_mode_label} {assignees.length}/
-                                    {task.max_assignees}
-                                  </span>
-                                  {task.is_overdue && (
-                                    <span className="kanban-tag kanban-tag-overdue">
-                                      Quá hạn
-                                    </span>
-                                  )}
                                 </div>
 
                                 {isOwner && isProjectActive && !isFrozen && (
@@ -437,9 +745,12 @@ export const ProjectTaskKanban = ({
                                     <button
                                       type="button"
                                       onClick={() =>
-                                        handleStatusChange(task, "CANCELLED")
+                                        executeStatusTransition(
+                                          task,
+                                          "CANCELLED",
+                                        )
                                       }
-                                      disabled={isBusy}
+                                      disabled={busyTaskId === task.id}
                                       className="kanban-icon-btn is-danger"
                                       title="Hủy công việc"
                                     >
@@ -463,6 +774,7 @@ export const ProjectTaskKanban = ({
                                   })
                                 }
                                 className="kanban-card-title"
+                                title="Bấm để xem chi tiết, công việc nhỏ, đính kèm & bình luận"
                               >
                                 {task.title}
                               </h5>
@@ -473,20 +785,104 @@ export const ProjectTaskKanban = ({
                                 </p>
                               )}
 
-                              <div className="kanban-card-meta">
-                                <span
-                                  className={`kanban-deadline ${task.is_overdue ? "is-overdue" : ""}`}
-                                >
-                                  <span
-                                    className="material-symbols-outlined"
-                                    style={{ fontSize: "14px" }}
-                                  >
-                                    event
+                              {/* Thanh tiến độ nội bộ của công việc */}
+                              <div className="kanban-task-progress">
+                                <div className="kanban-task-progress-head">
+                                  <span>
+                                    {(task.subtasks_count || 0) > 0
+                                      ? `Việc nhỏ: ${task.completed_subtasks_count || 0}/${task.subtasks_count}`
+                                      : "Tiến độ thẻ"}
                                   </span>
-                                  <span>{formatDateShort(task.due_date)}</span>
-                                </span>
+                                  <span>{task.task_progress || 0}%</span>
+                                </div>
+                                <div className="kanban-task-progress-track">
+                                  <div
+                                    className="kanban-task-progress-fill"
+                                    style={{
+                                      width: `${task.task_progress || 0}%`,
+                                    }}
+                                  />
+                                </div>
+                              </div>
 
-                                <span
+                              {/* Số lượng & danh sách thành viên với màu riêng */}
+                              <div className="kanban-assignees-block">
+                                <span className="kanban-assignees-count">
+                                  Phụ trách ({assignees.length} thành viên •{" "}
+                                  {task.work_mode_label}):
+                                </span>
+                                <div className="kanban-assignees">
+                                  {assignees.length > 0 ? (
+                                    assignees.map((a) => {
+                                      const color = getMemberColor(
+                                        a.user_id,
+                                        memberColorMap,
+                                      );
+                                      return (
+                                        <span
+                                          key={a.user_id}
+                                          className="kanban-assignee-pill"
+                                          style={{
+                                            backgroundColor: color.bg,
+                                            color: color.text,
+                                            borderColor: color.border,
+                                          }}
+                                        >
+                                          <span
+                                            className="kanban-member-dot"
+                                            style={{
+                                              backgroundColor: color.dot,
+                                            }}
+                                          />
+                                          <span>
+                                            {getMemberDisplayName(
+                                              a,
+                                              memberDisplayNameMap,
+                                            )}
+                                          </span>
+                                        </span>
+                                      );
+                                    })
+                                  ) : (
+                                    <span className="kanban-assignee-reassign">
+                                      Cần Chủ nhiệm phân công lại
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Footer gọn: Hạn chót 3 cấp + Bộ đếm mở nhanh Modal */}
+                              <div className="kanban-card-footer">
+                                <div className="kanban-deadline-wrap">
+                                  <span className="kanban-deadline">
+                                    <span
+                                      className="material-symbols-outlined"
+                                      style={{ fontSize: "13px" }}
+                                    >
+                                      event
+                                    </span>
+                                    <span>
+                                      {formatDateShort(task.due_date)}
+                                    </span>
+                                  </span>
+                                  {task.deadline_status === "OVERDUE" && (
+                                    <span className="kanban-deadline-badge kanban-deadline-overdue">
+                                      {task.deadline_label || "Quá hạn"}
+                                    </span>
+                                  )}
+                                  {task.deadline_status === "DUE_TODAY" && (
+                                    <span className="kanban-deadline-badge kanban-deadline-today">
+                                      Hạn hôm nay
+                                    </span>
+                                  )}
+                                  {task.deadline_status === "DUE_SOON" && (
+                                    <span className="kanban-deadline-badge kanban-deadline-soon">
+                                      {task.deadline_label}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div
                                   onClick={() =>
                                     setModalState({
                                       isOpen: true,
@@ -494,174 +890,42 @@ export const ProjectTaskKanban = ({
                                       task,
                                     })
                                   }
-                                  className="kanban-media-count"
-                                  title="Xem chi tiết & đính kèm minh chứng"
+                                  className="kanban-counters"
+                                  title="Bấm để mở chi tiết, đính kèm minh chứng & bình luận"
                                 >
-                                  <span
-                                    className="material-symbols-outlined"
-                                    style={{ fontSize: "14px" }}
-                                  >
-                                    attach_file
-                                  </span>
-                                  <span>{mediaCount}</span>
-                                </span>
-                              </div>
-
-                              <div className="kanban-assignees">
-                                {assignees.length > 0 ? (
-                                  assignees.map((a) => (
-                                    <span
-                                      key={a.user_id}
-                                      className="kanban-assignee-pill"
-                                    >
-                                      {a.user_name}
-                                    </span>
-                                  ))
-                                ) : (
-                                  <span className="kanban-assignee-open">
-                                    Task mở — Chưa có người nhận
-                                  </span>
-                                )}
-                              </div>
-
-                              <div className="kanban-card-footer">
-                                {isProjectActive && task.can_claim && (
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => handleClaimTask(task)}
-                                    className="kanban-action-btn kanban-btn-primary"
-                                  >
-                                    Nhận việc
-                                  </button>
-                                )}
-
-                                {isProjectActive &&
-                                  task.status === "TODO" &&
-                                  (isOwner || task.is_assignee) && (
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() =>
-                                        handleStatusChange(task, "IN_PROGRESS")
-                                      }
-                                      className="kanban-action-btn kanban-btn-ghost"
-                                    >
-                                      Bắt đầu làm
-                                    </button>
-                                  )}
-
-                                {isProjectActive &&
-                                  task.status === "IN_PROGRESS" &&
-                                  (isOwner || task.is_assignee) && (
-                                    <>
-                                      <button
-                                        type="button"
-                                        disabled={isBusy}
-                                        onClick={() =>
-                                          handleStatusChange(task, "REVIEW")
-                                        }
-                                        className="kanban-action-btn kanban-btn-primary"
-                                      >
-                                        Nộp nghiệm thu
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setModalState({
-                                            isOpen: true,
-                                            mode: "detail",
-                                            task,
-                                          })
-                                        }
-                                        className="kanban-action-btn kanban-btn-ghost"
-                                      >
-                                        Minh chứng
-                                      </button>
-                                    </>
-                                  )}
-
-                                {isProjectActive &&
-                                  isOwner &&
-                                  (task.status === "TODO" ||
-                                    task.status === "IN_PROGRESS") && (
-                                    <button
-                                      type="button"
-                                      disabled={isBusy}
-                                      onClick={() =>
-                                        handleStatusChange(task, "DONE")
-                                      }
-                                      className="kanban-action-btn kanban-btn-success"
-                                      title="Chủ nhiệm kết toán hoàn thành nhanh"
-                                    >
-                                      Kết toán
-                                    </button>
-                                  )}
-
-                                {isProjectActive &&
-                                  task.status === "REVIEW" &&
-                                  (isOwner ? (
-                                    <>
-                                      <button
-                                        type="button"
-                                        disabled={isBusy}
-                                        onClick={() =>
-                                          handleStatusChange(task, "DONE")
-                                        }
-                                        className="kanban-action-btn kanban-btn-success"
-                                      >
-                                        Duyệt xong
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={isBusy}
-                                        onClick={() =>
-                                          handleStatusChange(
-                                            task,
-                                            "IN_PROGRESS",
-                                          )
-                                        }
-                                        className="kanban-action-btn kanban-btn-warning"
-                                      >
-                                        Yêu cầu sửa
-                                      </button>
-                                    </>
-                                  ) : (
-                                    <span className="kanban-wait-note">
-                                      Chờ Chủ nhiệm duyệt
-                                    </span>
-                                  ))}
-
-                                {task.status === "DONE" && (
-                                  <>
-                                    <span className="kanban-locked-note">
+                                  {(task.subtasks_count || 0) > 0 && (
+                                    <span className="kanban-counter-item">
                                       <span
                                         className="material-symbols-outlined"
-                                        style={{ fontSize: "14px" }}
+                                        style={{ fontSize: "13px" }}
                                       >
-                                        verified
+                                        check_box
                                       </span>
-                                      Đã kết toán
+                                      <span>
+                                        {task.completed_subtasks_count || 0}/
+                                        {task.subtasks_count}
+                                      </span>
                                     </span>
-                                    {isProjectActive && isOwner && (
-                                      <button
-                                        type="button"
-                                        disabled={isBusy}
-                                        onClick={() =>
-                                          handleStatusChange(
-                                            task,
-                                            assignees.length > 0
-                                              ? "IN_PROGRESS"
-                                              : "TODO",
-                                          )
-                                        }
-                                        className="kanban-action-btn kanban-btn-warning"
-                                      >
-                                        Mở lại
-                                      </button>
-                                    )}
-                                  </>
-                                )}
+                                  )}
+                                  <span className="kanban-counter-item">
+                                    <span
+                                      className="material-symbols-outlined"
+                                      style={{ fontSize: "13px" }}
+                                    >
+                                      attach_file
+                                    </span>
+                                    <span>{mediaCount}</span>
+                                  </span>
+                                  <span className="kanban-counter-item">
+                                    <span
+                                      className="material-symbols-outlined"
+                                      style={{ fontSize: "13px" }}
+                                    >
+                                      chat_bubble_outline
+                                    </span>
+                                    <span>{task.comments_count || 0}</span>
+                                  </span>
+                                </div>
                               </div>
                             </article>
                           );
@@ -698,7 +962,8 @@ export const ProjectTaskKanban = ({
                               task: t,
                             })
                           }
-                          className="kanban-action-btn kanban-btn-ghost"
+                          className="modal-btn modal-btn-secondary"
+                          style={{ padding: "4px 10px" }}
                         >
                           Chi tiết
                         </button>
@@ -706,8 +971,16 @@ export const ProjectTaskKanban = ({
                           <button
                             type="button"
                             disabled={busyTaskId === t.id}
-                            onClick={() => handleStatusChange(t, "TODO")}
-                            className="kanban-action-btn kanban-btn-warning"
+                            onClick={() =>
+                              executeStatusTransition(
+                                t,
+                                (t.assignees || []).length > 0
+                                  ? "IN_PROGRESS"
+                                  : "TODO",
+                              )
+                            }
+                            className="modal-btn task-btn-warning"
+                            style={{ padding: "4px 10px" }}
                           >
                             Khôi phục
                           </button>
@@ -722,6 +995,71 @@ export const ProjectTaskKanban = ({
         )}
       </div>
 
+      {/* Modal nhập lý do trả bài khi Owner kéo REVIEW -> IN_PROGRESS */}
+      {revisionPrompt.isOpen && revisionPrompt.task && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="modal-overlay"
+          onClick={() =>
+            setRevisionPrompt({ isOpen: false, task: null, note: "" })
+          }
+        >
+          <div
+            className="modal-card revision-modal-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div className="modal-header-copy">
+                <div className="modal-header-icon">
+                  <span className="material-symbols-outlined modal-header-icon-symbol">
+                    rate_review
+                  </span>
+                </div>
+                <div>
+                  <h3 className="modal-title">Yêu cầu chỉnh sửa lại công việc</h3>
+                  <p className="modal-subtitle">{revisionPrompt.task.title}</p>
+                </div>
+              </div>
+            </div>
+            <form onSubmit={handleConfirmRevision} className="modal-body modal-form">
+              <div>
+                <label className="modal-field-label">
+                  Lý do trả về Đang thực hiện (tùy chọn — sẽ ghim vào Thảo luận)
+                </label>
+                <textarea
+                  rows={3}
+                  value={revisionPrompt.note}
+                  onChange={(e) =>
+                    setRevisionPrompt((prev) => ({
+                      ...prev,
+                      note: e.target.value,
+                    }))
+                  }
+                  placeholder="VD: Bổ sung thêm kết quả sàng lọc của 10 bài báo năm 2025..."
+                  className="modal-textarea"
+                  autoFocus
+                />
+              </div>
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRevisionPrompt({ isOpen: false, task: null, note: "" })
+                  }
+                  className="modal-btn modal-btn-secondary"
+                >
+                  Hủy kéo
+                </button>
+                <button type="submit" className="modal-btn modal-btn-primary">
+                  Xác nhận trả về sửa
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       <ProjectTaskModal
         isOpen={modalState.isOpen}
         onClose={() =>
@@ -730,12 +1068,13 @@ export const ProjectTaskKanban = ({
         mode={modalState.mode}
         project={project}
         task={modalState.task}
+        memberColorMap={memberColorMap}
+        memberDisplayNameMap={memberDisplayNameMap}
         isActionBusy={
           Boolean(modalState.task?.id) && busyTaskId === modalState.task.id
         }
         onTaskSaved={handleTaskSavedFromModal}
-        onStatusChange={handleStatusChange}
-        onClaimTask={handleClaimTask}
+        onStatusChange={executeStatusTransition}
         onSwitchToEdit={(t) =>
           setModalState({ isOpen: true, mode: "edit", task: t })
         }

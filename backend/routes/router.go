@@ -90,7 +90,7 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 			c.Writer.Header().Set("Access-Control-Allow-Origin", origin)
 			c.Writer.Header().Set("Access-Control-Allow-Credentials", "true")
 		}
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
 		if c.Request.Method == "OPTIONS" {
@@ -134,14 +134,19 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 		projects.POST("/:id/references", researchController.SaveReferenceToProject)
 		projects.DELETE("/:id/references/:docId", researchController.RemoveReferenceFromProject)
 
-		// Quản lý công việc thành viên trong dự án (Project Tasks & Kanban)
+		// Quản lý công việc thành viên trong dự án (Project Tasks, Subtasks, Comments & Kanban)
 		projects.GET("/:id/tasks", taskController.ListTasks)
 		projects.POST("/:id/tasks", taskController.CreateTask)
 		projects.PUT("/:id/tasks/:taskId", taskController.UpdateTask)
-		projects.POST("/:id/tasks/:taskId/claim", taskController.ClaimTask)
 		projects.PUT("/:id/tasks/:taskId/status", taskController.UpdateTaskStatus)
 		projects.POST("/:id/tasks/:taskId/media", taskController.AddTaskMedia)
 		projects.DELETE("/:id/tasks/:taskId/media/:mediaId", taskController.DeleteTaskMedia)
+		projects.POST("/:id/tasks/:taskId/subtasks", taskController.AddSubtask)
+		projects.PATCH("/:id/tasks/:taskId/subtasks/:subtaskId/toggle", taskController.ToggleSubtask)
+		projects.DELETE("/:id/tasks/:taskId/subtasks/:subtaskId", taskController.DeleteSubtask)
+		projects.GET("/:id/tasks/:taskId/comments", taskController.ListComments)
+		projects.POST("/:id/tasks/:taskId/comments", taskController.AddComment)
+		projects.DELETE("/:id/tasks/:taskId/comments/:commentId", taskController.DeleteComment)
 	}
 
 	// Routes cho Tìm kiếm & Lưu Tài liệu (yêu cầu đăng nhập + tài khoản Researcher ACTIVE)

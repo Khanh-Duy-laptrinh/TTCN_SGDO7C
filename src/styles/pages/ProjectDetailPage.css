@@ -194,6 +194,25 @@
   color: #1e293b;
 }
 
+.project-hero-stat-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  transition: opacity 150ms ease;
+}
+
+.project-hero-stat-btn:hover {
+  opacity: 0.8;
+}
+
+.project-hero-stat-btn:hover .project-hero-stat-value {
+  color: #5138d6;
+}
+
 .project-hero-actions {
   display: flex;
   flex-wrap: wrap;

@@ -98,10 +98,10 @@ func (ctrl *Controller) ListTasks(c *gin.Context) {
 	}
 
 	taskType := c.Query("task_type")
-	workMode := c.Query("work_mode")
+	priority := c.Query("priority")
 	includeCancelled := strings.EqualFold(c.Query("include_cancelled"), "true")
 
-	res, svcErr := ctrl.service.ListTasks(c.Request.Context(), userID, projectID, taskType, workMode, includeCancelled)
+	res, svcErr := ctrl.service.ListTasks(c.Request.Context(), userID, projectID, taskType, priority, includeCancelled)
 	if svcErr != nil {
 		respondServiceError(c, svcErr)
 		return
@@ -119,7 +119,7 @@ func (ctrl *Controller) CreateTask(c *gin.Context) {
 	var req taskmodel.CreateTaskRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"message": "Dữ liệu tạo công việc không hợp lệ",
+			"message": "Dữ liệu tạo công việc không hợp lệ (cần tiêu đề, hạn chót và ít nhất 1 thành viên)",
 			"error":   err.Error(),
 		})
 		return
@@ -150,21 +150,6 @@ func (ctrl *Controller) UpdateTask(c *gin.Context) {
 	}
 
 	res, svcErr := ctrl.service.UpdateTask(c.Request.Context(), userID, projectID, taskID, req)
-	if svcErr != nil {
-		respondServiceError(c, svcErr)
-		return
-	}
-
-	c.JSON(http.StatusOK, res)
-}
-
-func (ctrl *Controller) ClaimTask(c *gin.Context) {
-	userID, projectID, taskID, ok := extractProjectTaskContext(c, true)
-	if !ok {
-		return
-	}
-
-	res, svcErr := ctrl.service.ClaimTask(c.Request.Context(), userID, projectID, taskID)
 	if svcErr != nil {
 		respondServiceError(c, svcErr)
 		return
@@ -242,4 +227,142 @@ func (ctrl *Controller) DeleteTaskMedia(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, res)
+}
+
+func (ctrl *Controller) AddSubtask(c *gin.Context) {
+	userID, projectID, taskID, ok := extractProjectTaskContext(c, true)
+	if !ok {
+		return
+	}
+
+	var req taskmodel.CreateSubtaskRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"message": "Tên công việc nhỏ không hợp lệ",
+			"error":   err.Error(),
+		})
+		return
+	}
+
+	res, svcErr := ctrl.service.AddSubtask(c.Request.Context(), userID, projectID, taskID, req)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+
+	c.JSON(http.StatusCreated, res)
+}
+
+func (ctrl *Controller) ToggleSubtask(c *gin.Context) {
+	userID, projectID, taskID, ok := extractProjectTaskContext(c, true)
+	if !ok {
+		return
+	}
+
+	subtaskID, err := parseUintParam(c.Param("subtaskId"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"message": "Mã công việc nhỏ không hợp lệ",
+		})
+		return
+	}
+
+	res, svcErr := ctrl.service.ToggleSubtask(c.Request.Context(), userID, projectID, taskID, subtaskID)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+
+	c.JSON(http.StatusOK, res)
+}
+
+func (ctrl *Controller) DeleteSubtask(c *gin.Context) {
+	userID, projectID, taskID, ok := extractProjectTaskContext(c, true)
+	if !ok {
+		return
+	}
+
+	subtaskID, err := parseUintParam(c.Param("subtaskId"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"message": "Mã công việc nhỏ không hợp lệ",
+		})
+		return
+	}
+
+	res, svcErr := ctrl.service.DeleteSubtask(c.Request.Context(), userID, projectID, taskID, subtaskID)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+
+	c.JSON(http.StatusOK, res)
+}
+
+func (ctrl *Controller) ListComments(c *gin.Context) {
+	userID, projectID, taskID, ok := extractProjectTaskContext(c, true)
+	if !ok {
+		return
+	}
+
+	comments, svcErr := ctrl.service.ListComments(c.Request.Context(), userID, projectID, taskID)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"comments": comments,
+	})
+}
+
+func (ctrl *Controller) AddComment(c *gin.Context) {
+	userID, projectID, taskID, ok := extractProjectTaskContext(c, true)
+	if !ok {
+		return
+	}
+
+	var req taskmodel.CreateCommentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"message": "Nội dung bình luận không hợp lệ",
+			"error":   err.Error(),
+		})
+		return
+	}
+
+	comments, svcErr := ctrl.service.AddComment(c.Request.Context(), userID, projectID, taskID, req)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+
+	c.JSON(http.StatusCreated, gin.H{
+		"comments": comments,
+	})
+}
+
+func (ctrl *Controller) DeleteComment(c *gin.Context) {
+	userID, projectID, taskID, ok := extractProjectTaskContext(c, true)
+	if !ok {
+		return
+	}
+
+	commentID, err := parseUintParam(c.Param("commentId"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"message": "Mã bình luận không hợp lệ",
+		})
+		return
+	}
+
+	comments, svcErr := ctrl.service.DeleteComment(c.Request.Context(), userID, projectID, taskID, commentID)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"comments": comments,
+	})
 }
