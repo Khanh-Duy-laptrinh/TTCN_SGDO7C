@@ -2,41 +2,23 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useApp } from "../context/AppContext";
 import { API_BASE } from "../context/features/useProjectFeature";
+import { normalizeDocumentRecord } from "../utils/academic";
 import { StatCard } from "../components/common/StatCard";
 import { Badge } from "../components/common/Badge";
 import "../styles/pages/DashboardPage.css";
 
 // --------------------------------------------------------------------------
-// [CƠ CHẾ]: Chuẩn hóa bài báo từ API Dashboard sang cấu trúc PaperDetailPage
-// - Cách hoạt động : Tách chuỗi tác giả thành mảng object và gắn URL/tóm tắt
-// - Lưu ý          : Dùng chung khi mở chi tiết bài báo hoặc mở modal thêm vào dự án
+// [CƠ CHẾ]: Chuẩn hóa bài báo từ API Dashboard sang cấu trúc dùng chung của Frontend
+// - Cách hoạt động : Đi qua normalizeDocumentRecord để giữ nguyên citationCount, oaStatus,
+//                    openalexId và tách bạch pdfUrl hợp lệ vs documentUrl
+// - Lưu ý          : Dùng chung khi mở chi tiết bài báo hoặc mở modal quản lý lưu dự án
 // --------------------------------------------------------------------------
-const toDashboardPaper = (doc) => {
-  const authorList = String(doc.authors || "")
-    .split(",")
-    .map((name) => name.trim())
-    .filter(Boolean)
-    .map((name) => ({ name, affiliation: "" }));
-
-  return {
-    id: String(doc.id),
-    title: doc.title,
-    authors: authorList,
-    year: doc.year,
-    venue: doc.venue,
-    doi: doc.doi,
-    openAccess: Boolean(doc.open_access),
-    abstract: doc.abstract || "",
-    pdfUrl: doc.file_url || doc.document_url || "",
-    aiSummary: {
-      researchProblem: "",
-      methodology: "",
-      practicalSignificance: "",
-    },
-    bibtex: "",
-    citationsCount: 0,
-  };
-};
+const toDashboardPaper = (doc) =>
+  normalizeDocumentRecord({
+    ...doc,
+    in_system: true,
+    is_open_access: Boolean(doc.open_access),
+  });
 
 const DashboardPage = () => {
   const {
@@ -280,6 +262,7 @@ const DashboardPage = () => {
           icon="folder_open"
           iconColor="#5138D6"
           iconBg="rgba(81, 56, 214, 0.10)"
+          onClick={() => navigate("/projects")}
         />
         <StatCard
           title="Tài liệu tham khảo"
@@ -288,6 +271,7 @@ const DashboardPage = () => {
           icon="menu_book"
           iconColor="#059669"
           iconBg="#ecfdf5"
+          onClick={() => navigate("/search?scope=project")}
         />
         <StatCard
           title="Bản thảo đang viết"
@@ -296,6 +280,7 @@ const DashboardPage = () => {
           icon="edit_note"
           iconColor="#4f46e5"
           iconBg="#eef2ff"
+          onClick={() => navigate("/editor")}
         />
         <StatCard
           title="Công việc đang mở"
@@ -304,6 +289,11 @@ const DashboardPage = () => {
           icon="progress_activity"
           iconColor="#5138D6"
           iconBg="rgba(81, 56, 214, 0.10)"
+          onClick={() =>
+            document
+              .getElementById("dashboard-recent-tasks")
+              ?.scrollIntoView({ behavior: "smooth", block: "start" })
+          }
           badge={
             summary.active_tasks > 0 ? (
               <span className="dashboard-pulse" />
@@ -469,10 +459,10 @@ const DashboardPage = () => {
           </div>
           <button
             type="button"
-            onClick={() => navigate("/library")}
+            onClick={() => navigate("/search?scope=project")}
             className="dashboard-link"
           >
-            <span>Vào thư viện tài liệu</span>
+            <span>Xem kho tài liệu dự án</span>
             <span className="material-symbols-outlined dashboard-icon dashboard-icon-link">
               arrow_forward
             </span>
@@ -540,7 +530,8 @@ const DashboardPage = () => {
                     {doc.title}
                   </h4>
                   <p className="dashboard-paper-authors">
-                    {doc.authors} ({doc.year})
+                    {doc.authors}
+                    {doc.year ? ` (${doc.year})` : ""}
                   </p>
                 </div>
 
@@ -570,7 +561,7 @@ const DashboardPage = () => {
       </section>
 
       {/* Section 3: Project Tasks Overview */}
-      <section className="dashboard-section">
+      <section id="dashboard-recent-tasks" className="dashboard-section">
         <div className="dashboard-section-header">
           <div className="dashboard-section-title">
             <span className="material-symbols-outlined dashboard-section-icon">
@@ -628,8 +619,9 @@ const DashboardPage = () => {
                       TÊN TÁC VỤ
                     </th>
                     <th className="dashboard-task-cell">DỰ ÁN LIÊN QUAN</th>
+                    <th className="dashboard-task-cell">ƯU TIÊN</th>
+                    <th className="dashboard-task-cell">HẠN CHÓT</th>
                     <th className="dashboard-task-cell">TRẠNG THÁI</th>
-                    <th className="dashboard-task-cell">THỜI ĐIỂM</th>
                     <th className="dashboard-task-cell dashboard-task-cell-action">
                       HÀNH ĐỘNG
                     </th>
@@ -638,6 +630,15 @@ const DashboardPage = () => {
                 <tbody className="dashboard-task-body">
                   {tasks.slice(0, 3).map((task) => {
                     const taskStatus = String(task.status || "TODO").toUpperCase();
+                    const taskPriority = String(
+                      task.priority || "MEDIUM",
+                    ).toUpperCase();
+                    const deadlineStatus = String(
+                      task.deadline_status || "NORMAL",
+                    ).toUpperCase();
+                    const formattedDueDate = task.due_date
+                      ? task.due_date.split("-").reverse().join("/")
+                      : "-";
                     return (
                       <tr key={task.id} className="dashboard-task-row">
                         <td className="dashboard-task-cell dashboard-task-cell-wide">
@@ -648,6 +649,26 @@ const DashboardPage = () => {
                         </td>
                         <td className="dashboard-task-cell dashboard-task-project">
                           {task.related_project || "-"}
+                        </td>
+                        <td className="dashboard-task-cell">
+                          <span
+                            className={`dashboard-priority-pill priority-${taskPriority}`}
+                          >
+                            {task.priority_label || "Trung bình"}
+                          </span>
+                        </td>
+                        <td className="dashboard-task-cell dashboard-task-time">
+                          <div className="dashboard-deadline-cell">
+                            <span>{formattedDueDate}</span>
+                            {deadlineStatus !== "NORMAL" &&
+                              task.deadline_label && (
+                                <span
+                                  className={`dashboard-deadline-badge deadline-${deadlineStatus}`}
+                                >
+                                  {task.deadline_label}
+                                </span>
+                              )}
+                          </div>
                         </td>
                         <td className="dashboard-task-cell">
                           <Badge
@@ -671,9 +692,6 @@ const DashboardPage = () => {
                           >
                             {task.status_label}
                           </Badge>
-                        </td>
-                        <td className="dashboard-task-cell dashboard-task-time">
-                          {task.timestamp}
                         </td>
                         <td className="dashboard-task-cell dashboard-task-cell-action">
                           <button

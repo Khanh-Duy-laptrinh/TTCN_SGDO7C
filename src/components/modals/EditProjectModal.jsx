@@ -1,13 +1,14 @@
 import { useState, useEffect } from "react";
 import { useApp } from "../../context/AppContext";
 import { API_BASE } from "../../context/features/useProjectFeature";
+import { CategorySelectorField } from "./CategorySelectorField";
 import "./Modal.css";
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Modal chỉnh sửa thông tin đề tài và chuyển quyền Trưởng dự án
 // - Cách hoạt động : Khi mở modal, tự động tải danh sách lĩnh vực và thành viên
-//                    ACTIVE của dự án; nếu Owner chọn thành viên khác sẽ gửi kèm
-//                    new_owner_id trong PUT /api/projects/:id
+//                    ACTIVE của dự án; hỗ trợ chọn hoặc tự nhập lĩnh vực mới và
+//                    chuyển quyền Trưởng dự án qua new_owner_id trong PUT /api/projects/:id
 // - Lưu ý          : Hiển thị cảnh báo xác nhận trước khi lưu nếu có đổi chủ dự án
 // --------------------------------------------------------------------------
 const EditProjectModal = ({
@@ -20,6 +21,8 @@ const EditProjectModal = ({
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description || "");
   const [category, setCategory] = useState(project.category || "Trí tuệ nhân tạo (AI)");
+  const [isCustomCategory, setIsCustomCategory] = useState(false);
+  const [customCategory, setCustomCategory] = useState("");
   const [status, setStatus] = useState(
     String(project.status || "ACTIVE").toUpperCase(),
   );
@@ -45,6 +48,8 @@ const EditProjectModal = ({
     setName(project.name);
     setDescription(project.description || "");
     setCategory(project.category || "Trí tuệ nhân tạo (AI)");
+    setIsCustomCategory(false);
+    setCustomCategory("");
     setStatus(String(project.status || "ACTIVE").toUpperCase());
     setSelectedOwnerId(String(project.ownerId || ""));
     setErrorMsg(null);
@@ -115,6 +120,15 @@ const EditProjectModal = ({
       setErrorMsg("Tên dự án nghiên cứu phải có ít nhất 3 ký tự.");
       return;
     }
+
+    const finalCategory = isCustomCategory
+      ? customCategory.replace(/\s+/g, " ").trim()
+      : category;
+    if (isCustomCategory && (finalCategory.length < 2 || finalCategory.length > 120)) {
+      setErrorMsg("Tên lĩnh vực nghiên cứu mới phải có từ 2 đến 120 ký tự.");
+      return;
+    }
+
     try {
       setIsSubmitting(true);
       setErrorMsg(null);
@@ -122,7 +136,7 @@ const EditProjectModal = ({
       const payload = {
         name: name.trim(),
         description: description.trim(),
-        category,
+        category: finalCategory,
         status,
       };
       // Chỉ gửi new_owner_id lên API khi người dùng chọn thành viên khác làm Trưởng dự án
@@ -201,37 +215,39 @@ const EditProjectModal = ({
   />
           </div>
 
-          <div className="modal-edit-grid">
-            <div>
-              <label className="modal-field-label">
-                Lĩnh vực chuyên môn
-              </label>
-              <select
-    value={category}
-    onChange={(e) => setCategory(e.target.value)}
-    className="modal-select"
-  >
-                {categories.map((cat) => <option key={cat} value={cat}>
-                    {cat}
-                  </option>)}
-              </select>
-            </div>
+          <CategorySelectorField
+            id="edit-proj-category-select"
+            label="Lĩnh vực chuyên môn"
+            categories={categories}
+            selectedCategory={category}
+            onSelectCategory={setCategory}
+            isCustomMode={isCustomCategory}
+            onToggleCustomMode={(next) => {
+              setIsCustomCategory(next);
+              if (errorMsg) setErrorMsg(null);
+            }}
+            customCategory={customCategory}
+            onCustomCategoryChange={(val) => {
+              setCustomCategory(val);
+              if (errorMsg) setErrorMsg(null);
+            }}
+            disabled={isSubmitting}
+          />
 
-            <div>
-              <label className="modal-field-label">
-                Trạng thái đề tài
-              </label>
-              <select
-    value={status}
-    onChange={(e) => setStatus(e.target.value)}
-    className="modal-select"
-  >
-                <option value="ACTIVE">Đang tiến hành</option>
-                <option value="COMPLETED">Hoàn thành</option>
-                <option value="ON_HOLD">Tạm dừng</option>
-                <option value="ARCHIVED">Lưu trữ</option>
-              </select>
-            </div>
+          <div>
+            <label className="modal-field-label">
+              Trạng thái đề tài
+            </label>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+              className="modal-select"
+            >
+              <option value="ACTIVE">Đang tiến hành</option>
+              <option value="ON_HOLD">Tạm dừng</option>
+              <option value="COMPLETED">Hoàn thành</option>
+              <option value="ARCHIVED">Lưu trữ</option>
+            </select>
           </div>
 
           <div>

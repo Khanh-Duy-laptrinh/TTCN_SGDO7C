@@ -1,28 +1,52 @@
 package rsdocument
 
 // --------------------------------------------------------------------------
-// [CƠ CHẾ]: tạo đối tượng bao gồm các thuộc tính có thể filter
-// - Cách hoạt động : dùng để khai báo thuận tiện cho việc viết hàm tìm kiếm
-// - Lưu ý          : có 1 vài thuộc tính còn thiếu hoặc thừa
+// [CƠ CHẾ]: Một điều kiện trong Bộ dựng Truy vấn Logic (Query Builder)
+// - Cách hoạt động : Kết hợp toán tử (AND | OR | NOT), trường dữ liệu mục tiêu
+//                    (all | title | author | abstract | venue | doi) và chuỗi từ khóa
+// - Lưu ý          : Hỗ trợ cụm từ chính xác đặt trong dấu ngoặc kép "..."
 // --------------------------------------------------------------------------
+type QueryRule struct {
+	Operator string `json:"operator"` // "AND", "OR", "NOT"
+	Field    string `json:"field"`    // "all", "title", "author", "abstract", "venue", "doi"
+	Value    string `json:"value"`
+}
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Đối tượng chứa các tham số tìm kiếm, phạm vi nguồn và bộ lọc nâng cao
+// - Cách hoạt động : Binding từ Query String tại GET /api/research và truyền xuống Repo/Service
+// - Lưu ý          : Scope hỗ trợ "all" (OpenAlex + DB) | "system" (research_document) |
+//                    "project" (reference_document thuộc dự án của người dùng)
+// --------------------------------------------------------------------------
 type DocumentFilter struct {
-	// 1. Text Search
-	Keyword string `json:"keyword" form:"keyword"`
+	// 0. Source Scope
+	Scope     string `json:"scope" form:"scope"`           // "all", "system", "project"
+	ProjectID uint   `json:"project_id" form:"project_id"` // Lọc theo 1 dự án khi scope == "project"
+
+	// 1. Text Search & Boolean Query Rules
+	Keyword   string      `json:"keyword" form:"keyword"`
+	RulesJSON string      `json:"rules" form:"rules"` // Chuỗi JSON mảng []QueryRule từ UI
+	Rules     []QueryRule `json:"-"`                  // Đã parse nội bộ trong Service
+
 	// 2. Identifiers
 	DOI string `json:"doi" form:"doi"`
-	// 3. Academic Filters
+
+	// 3. Academic & Refine Filters
 	AuthorName   string `json:"author_name" form:"author_name"`
 	Venue        string `json:"venue" form:"venue"`
 	YearFrom     uint16 `json:"year_from" form:"year_from"`
 	YearTo       uint16 `json:"year_to" form:"year_to"`
 	MinCitations uint64 `json:"min_citations" form:"min_citations"`
 	IsOpenAccess *bool  `json:"is_open_access" form:"is_open_access"`
+	OAStatus     string `json:"oa_status" form:"oa_status"` // gold, green, hybrid, bronze, closed
+	HasPDF       *bool  `json:"has_pdf" form:"has_pdf"`     // Chỉ lọc bài báo có URL PDF hợp lệ
+
 	// 4. Pagination
 	Page     int `json:"page" form:"page"`           // default: 1
 	PageSize int `json:"page_size" form:"page_size"` // default: 20
+
 	// 5. Sorting
-	SortBy string `json:"sort_by" form:"sort_by"` // "year", "citations", "created_at"
+	SortBy string `json:"sort_by" form:"sort_by"` // "relevance", "year", "citations", "title"
 	Order  string `json:"order" form:"order"`     // "asc", "desc"
 }
 

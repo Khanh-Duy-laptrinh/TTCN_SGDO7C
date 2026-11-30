@@ -187,6 +187,47 @@
   color: #dc2626;
 }
 
+.kanban-summary-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.kanban-summary-filter-btn.has-overdue {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.kanban-summary-filter-btn.has-overdue strong {
+  color: #dc2626;
+}
+
+.kanban-summary-filter-btn:hover {
+  border-color: #fca5a5;
+  background: #fee2e2;
+}
+
+.kanban-summary-filter-btn.is-active {
+  border-color: #dc2626;
+  background: #dc2626;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(220, 38, 38, 0.25);
+}
+
+.kanban-summary-filter-btn.is-active strong {
+  color: #ffffff;
+}
+
 .kanban-drag-tip {
   font-size: 11px;
   color: #64748b;

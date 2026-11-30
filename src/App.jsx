@@ -7,7 +7,6 @@ import { ProjectListPage } from "./pages/ProjectListPage";
 import { ProjectDetailPage } from "./pages/ProjectDetailPage";
 import { PaperSearchPage } from "./pages/PaperSearchPage";
 import { PaperDetailPage } from "./pages/PaperDetailPage";
-import { LibraryPage } from "./pages/LibraryPage";
 import { ManuscriptEditorPage } from "./pages/ManuscriptEditorPage";
 
 const AuthLoadingFallback = () => (
@@ -99,7 +98,10 @@ function App() {
             <Route path="/projects/:id" element={<ProjectDetailPage />} />
             <Route path="/search" element={<PaperSearchPage />} />
             <Route path="/papers/:id" element={<PaperDetailPage />} />
-            <Route path="/library" element={<LibraryPage />} />
+            <Route
+              path="/library"
+              element={<Navigate to="/search?scope=system" replace />}
+            />
             <Route path="/editor" element={<ManuscriptEditorPage />} />
           </Route>
           {

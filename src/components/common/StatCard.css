@@ -14,6 +14,22 @@
   box-shadow: 0 4px 6px -1px rgba(15, 23, 42, 0.1);
 }
 
+.stat-card-clickable {
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.2s ease, border-color 0.15s ease;
+}
+
+.stat-card-clickable:hover {
+  transform: translateY(-2px);
+  border-color: #c7d2fe;
+  box-shadow: 0 10px 15px -3px rgba(79, 70, 229, 0.12);
+}
+
+.stat-card-clickable:focus-visible {
+  outline: 2px solid #5138d6;
+  outline-offset: 2px;
+}
+
 .stat-card-content {
   min-width: 0;
 }

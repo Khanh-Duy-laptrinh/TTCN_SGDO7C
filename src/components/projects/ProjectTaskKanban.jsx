@@ -76,6 +76,7 @@ export const ProjectTaskKanban = ({
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [priorityFilter, setPriorityFilter] = useState("ALL");
   const [selectedMemberId, setSelectedMemberId] = useState("ALL");
+  const [overdueOnly, setOverdueOnly] = useState(false);
   const [showCancelled, setShowCancelled] = useState(false);
 
   // State Kéo-Thả (HTML5 Drag & Drop)
@@ -435,13 +436,20 @@ export const ProjectTaskKanban = ({
       ) {
         return false;
       }
+      if (
+        overdueOnly &&
+        t.deadline_status !== "OVERDUE" &&
+        !t.is_overdue
+      ) {
+        return false;
+      }
       if (keyword) {
         const hay = `${t.title} ${t.description || ""}`.toLowerCase();
         if (!hay.includes(keyword)) return false;
       }
       return true;
     });
-  }, [tasks, searchKeyword, typeFilter, priorityFilter, isOwner, selectedMemberId]);
+  }, [tasks, searchKeyword, typeFilter, priorityFilter, isOwner, selectedMemberId, overdueOnly]);
 
   const cancelledTasksList = useMemo(
     () => filteredTasks.filter((t) => t.status === "CANCELLED"),
@@ -607,11 +615,28 @@ export const ProjectTaskKanban = ({
               Tiến độ chung dự án: <strong>{summary.progress}%</strong> (
               {summary.doneTasks}/{summary.totalTasks} công việc hoàn thành)
             </span>
-            <span
-              className={`kanban-summary-item ${summary.overdueTasks > 0 ? "is-overdue" : ""}`}
+            <button
+              type="button"
+              onClick={() => setOverdueOnly((prev) => !prev)}
+              className={`kanban-summary-filter-btn ${summary.overdueTasks > 0 ? "has-overdue" : ""} ${overdueOnly ? "is-active" : ""}`}
+              title={
+                overdueOnly
+                  ? "Đang chỉ hiển thị công việc quá hạn — bấm để xem lại tất cả"
+                  : "Bấm để lọc nhanh các công việc đang quá hạn"
+              }
+              aria-pressed={overdueOnly}
             >
-              Quá hạn toàn dự án: <strong>{summary.overdueTasks}</strong>
-            </span>
+              <span
+                className="material-symbols-outlined"
+                style={{ fontSize: "14px" }}
+              >
+                {overdueOnly ? "filter_alt_off" : "warning"}
+              </span>
+              <span>
+                Quá hạn toàn dự án: <strong>{summary.overdueTasks}</strong>
+                {overdueOnly ? " (Đang lọc)" : ""}
+              </span>
+            </button>
           </div>
           <span className="kanban-drag-tip">
             <span

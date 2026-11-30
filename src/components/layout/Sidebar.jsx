@@ -6,8 +6,7 @@ const Sidebar = () => {
   const navigate = useNavigate();
   const navItems = [
     { name: "Dashboard", path: "/dashboard", icon: "dashboard" },
-    { name: "Tìm kiếm bài báo", path: "/search", icon: "search" },
-    { name: "Thư viện & Tài liệu", path: "/library", icon: "menu_book" },
+    { name: "Tìm kiếm & Học liệu", path: "/search", icon: "manage_search" },
     { name: "Dự án nghiên cứu", path: "/projects", icon: "folder_open" },
     { name: "Trình soạn thảo", path: "/editor", icon: "edit_note" },
   ];

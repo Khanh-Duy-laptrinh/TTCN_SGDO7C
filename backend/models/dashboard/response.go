@@ -37,16 +37,20 @@ type ProjectItem struct {
 }
 
 type PaperItem struct {
-	ID          uint   `json:"id"`
-	Title       string `json:"title"`
-	Authors     string `json:"authors"`
-	Year        int    `json:"year"`
-	DOI         string `json:"doi"`
-	Venue       string `json:"venue"`
-	OpenAccess  bool   `json:"open_access"`
-	Abstract    string `json:"abstract"`
-	DocumentURL string `json:"document_url"`
-	FileURL     string `json:"file_url"`
+	ID            uint   `json:"id"`
+	Title         string `json:"title"`
+	Authors       string `json:"authors"`
+	Year          int    `json:"year"`
+	DOI           string `json:"doi"`
+	Venue         string `json:"venue"`
+	CitationCount uint64 `json:"citation_count"`
+	OpenAccess    bool   `json:"open_access"`
+	OAStatus      string `json:"oa_status"`
+	OpenAlexID    string `json:"openalex_id"`
+	Source        string `json:"source"`
+	Abstract      string `json:"abstract"`
+	DocumentURL   string `json:"document_url"`
+	FileURL       string `json:"file_url"`
 }
 
 type TaskItem struct {
@@ -56,7 +60,12 @@ type TaskItem struct {
 	Type           string `json:"type"`
 	TypeLabel      string `json:"type_label"`
 	RelatedProject string `json:"related_project"`
+	Priority       string `json:"priority"`
+	PriorityLabel  string `json:"priority_label"`
 	Status         string `json:"status"`
 	StatusLabel    string `json:"status_label"`
+	DueDate        string `json:"due_date"`
+	DeadlineStatus string `json:"deadline_status"`
+	DeadlineLabel  string `json:"deadline_label"`
 	Timestamp      string `json:"timestamp"`
 }

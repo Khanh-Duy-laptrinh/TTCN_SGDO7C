@@ -3,11 +3,17 @@ import { useParams, useLocation, useNavigate, Link } from "react-router-dom";
 import { useApp } from "../context/AppContext";
 import {
   API_BASE,
+  clearProjectListSession,
   readCachedProject,
   saveSelectedProject,
   syncProjectToSession,
   toProject,
 } from "../context/features/useProjectFeature";
+import {
+  formatAcademicCitation,
+  hasValidPdfUrl,
+  normalizeDocumentRecord,
+} from "../utils/academic";
 import { Badge } from "../components/common/Badge";
 import { EditProjectModal } from "../components/modals/EditProjectModal";
 import { ProjectMemberModal } from "../components/modals/ProjectMemberModal";
@@ -37,11 +43,13 @@ const ProjectDetailPage = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const {
-    papers,
     manuscripts,
     setManuscriptModalOpen,
+    removePaperFromProject,
+    setAiOpen,
     setAiContext,
     setAiSuggestions,
+    sendAiMessage,
     showToast,
   } = useApp();
 
@@ -60,6 +68,7 @@ const ProjectDetailPage = () => {
   const [isMemberModalOpen, setMemberModalOpen] = useState(false);
   const [dbReferences, setDbReferences] = useState([]);
   const [taskRefreshKey, setTaskRefreshKey] = useState(0);
+  const [refSearchTerm, setRefSearchTerm] = useState("");
 
   const fetchProjectReferences = useCallback(async () => {
     if (!id) return;
@@ -75,39 +84,11 @@ const ProjectDetailPage = () => {
         const data = await res.json();
         const docs = (data.references || []).map((ref) => {
           const d = ref.document || {};
-          let rawAuthors = [];
-          try {
-            rawAuthors =
-              typeof d.authors === "string"
-                ? JSON.parse(d.authors)
-                : d.authors || [];
-          } catch {
-            rawAuthors = (d.authors || "")
-              .split(",")
-              .map((n) => ({ name: n.trim() }));
-          }
-          const authors = (
-            Array.isArray(rawAuthors) ? rawAuthors : [rawAuthors]
-          ).map((a) =>
-            typeof a === "string"
-              ? { name: a, affiliation: "" }
-              : {
-                  name: a.name || a.display_name || "",
-                  affiliation: a.affiliation || "",
-                },
-          );
-
-          return {
-            id: String(d.id),
-            title: d.title,
-            authors,
-            doi: d.doi,
-            venue: d.venue,
-            year: d.publication_year,
-            openAccess: d.is_open_access,
-            abstract: d.abstract,
-            pdfUrl: d.file_url || d.document_url,
-          };
+          return normalizeDocumentRecord({
+            ...d,
+            in_system: true,
+            reference_id: ref.reference_id,
+          });
         });
         setDbReferences(docs);
       }
@@ -215,6 +196,8 @@ const ProjectDetailPage = () => {
         setProject(updated);
         syncProjectToSession(updated);
       }
+      clearProjectListSession();
+      window.dispatchEvent(new CustomEvent("openresearch:project-updated"));
       showToast(data.message || "Đã chuyển dự án vào kho lưu trữ.", "info");
     } catch (err) {
       showToast(
@@ -254,6 +237,8 @@ const ProjectDetailPage = () => {
       const updated = toProject(data);
       setProject(updated);
       syncProjectToSession(updated);
+      clearProjectListSession();
+      window.dispatchEvent(new CustomEvent("openresearch:project-updated"));
       showToast(
         nextStatus === "ON_HOLD"
           ? "Đã tạm dừng dự án — bảng công việc chuyển sang Chỉ xem."
@@ -308,23 +293,53 @@ const ProjectDetailPage = () => {
   // Đặt useMemo ở cấp cao nhất trước mọi câu lệnh return sớm để tuân thủ Rules of Hooks
   const projectPapers = useMemo(() => {
     if (!project) return [];
-    const local = papers.filter(
-      (p) =>
-        (p.projectIds || []).includes(project.id) ||
-        (project.paperIds || []).includes(p.id),
-    );
-    const combined = [...dbReferences];
-    local.forEach((lp) => {
-      if (
-        !combined.some(
-          (c) => c.id === lp.id || (c.doi && lp.doi && c.doi === lp.doi),
-        )
-      ) {
-        combined.push(lp);
-      }
+    return dbReferences;
+  }, [project, dbReferences]);
+
+  // Lọc nhanh danh sách tài liệu tham khảo ngay trong tab Dự án theo tiêu đề, tác giả, tạp chí, DOI, năm
+  const filteredProjectPapers = useMemo(() => {
+    const q = refSearchTerm.trim().toLowerCase();
+    if (!q) return projectPapers;
+    return projectPapers.filter((p) => {
+      const authorStr = Array.isArray(p.authors)
+        ? p.authors
+            .map((a) => (typeof a === "string" ? a : a?.name || ""))
+            .join(" ")
+        : String(p.authors || "");
+      return (
+        String(p.title || "")
+          .toLowerCase()
+          .includes(q) ||
+        authorStr.toLowerCase().includes(q) ||
+        String(p.venue || "")
+          .toLowerCase()
+          .includes(q) ||
+        String(p.doi || "")
+          .toLowerCase()
+          .includes(q) ||
+        String(p.year || "").includes(q)
+      );
     });
-    return combined;
-  }, [papers, project, dbReferences]);
+  }, [projectPapers, refSearchTerm]);
+
+  const handleCopyReferenceCitation = (paperItem, style) => {
+    const text = formatAcademicCitation(paperItem, style);
+    navigator.clipboard.writeText(text);
+    const label = style === "APA" ? "APA 7th" : style;
+    showToast(`Đã sao chép trích dẫn chuẩn ${label}!`, "success");
+  };
+
+  const handleExportProjectBibtex = () => {
+    if (filteredProjectPapers.length === 0) return;
+    const bundle = filteredProjectPapers
+      .map((p) => formatAcademicCitation(p, "BIBTEX"))
+      .join("\n\n");
+    navigator.clipboard.writeText(bundle);
+    showToast(
+      `Đã sao chép ${filteredProjectPapers.length} trích dẫn BibTeX của dự án!`,
+      "success",
+    );
+  };
 
   if (loading) {
     return (
@@ -700,48 +715,117 @@ const ProjectDetailPage = () => {
               <span className="project-pane-title">
                 Danh mục bài báo đã liên kết vào dự án
               </span>
-              <button
-                type="button"
-                onClick={() => navigate("/search")}
-                className="project-pane-add-btn"
-              >
-                <span
-                  className="material-symbols-outlined"
-                  style={{ fontSize: "16px" }}
+              <div className="project-ref-toolbar">
+                {projectPapers.length > 0 && (
+                  <div className="project-ref-search-wrap">
+                    <span className="material-symbols-outlined project-ref-search-icon">
+                      search
+                    </span>
+                    <input
+                      type="text"
+                      value={refSearchTerm}
+                      onChange={(e) => setRefSearchTerm(e.target.value)}
+                      placeholder="Lọc nhanh bài báo, tác giả, DOI..."
+                      className="project-ref-search-input"
+                    />
+                    {refSearchTerm && (
+                      <button
+                        type="button"
+                        onClick={() => setRefSearchTerm("")}
+                        className="project-ref-search-clear"
+                        aria-label="Xóa từ khóa lọc"
+                      >
+                        <span
+                          className="material-symbols-outlined"
+                          style={{ fontSize: "15px" }}
+                        >
+                          close
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+                {filteredProjectPapers.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleExportProjectBibtex}
+                    className="project-btn-bibtex"
+                    title="Sao chép toàn bộ BibTeX của các tài liệu đang hiển thị"
+                  >
+                    <span
+                      className="material-symbols-outlined"
+                      style={{ fontSize: "15px" }}
+                    >
+                      code
+                    </span>
+                    <span>Xuất BibTeX ({filteredProjectPapers.length})</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigate("/search")}
+                  className="project-pane-add-btn"
                 >
-                  add
-                </span>
-                <span>Thêm tài liệu từ kho lưu trữ</span>
-              </button>
+                  <span
+                    className="material-symbols-outlined"
+                    style={{ fontSize: "16px" }}
+                  >
+                    add
+                  </span>
+                  <span>Thêm tài liệu từ kho lưu trữ</span>
+                </button>
+              </div>
             </div>
 
             <div className="project-references-list">
-              {projectPapers.map((paper) => (
+              {filteredProjectPapers.map((paper) => (
                 <div key={paper.id} className="project-reference-item">
                   <div className="project-reference-info">
                     <div
                       style={{
                         display: "flex",
                         alignItems: "center",
+                        flexWrap: "wrap",
                         gap: "0.5rem",
                       }}
                     >
                       {paper.openAccess && (
                         <Badge variant="open-access">Open Access</Badge>
                       )}
-                      <span
-                        style={{
-                          fontSize: "11px",
-                          fontFamily: "monospace",
-                          color: "#94a3b8",
-                        }}
-                      >
-                        {paper.doi}
-                      </span>
-                      <span style={{ color: "#cbd5e1" }}>•</span>
-                      <span style={{ fontSize: "11px", color: "#64748b" }}>
-                        {paper.venue}
-                      </span>
+                      {Number(paper.citationCount) > 0 && (
+                        <span
+                          style={{
+                            fontSize: "11px",
+                            fontWeight: 600,
+                            color: "#b45309",
+                            background: "#fffbeb",
+                            border: "1px solid #fde68a",
+                            padding: "1px 6px",
+                            borderRadius: "9999px",
+                          }}
+                        >
+                          Trích dẫn: {paper.citationCount}
+                        </span>
+                      )}
+                      {paper.doi && (
+                        <span
+                          style={{
+                            fontSize: "11px",
+                            fontFamily: "monospace",
+                            color: "#94a3b8",
+                          }}
+                        >
+                          {paper.doi}
+                        </span>
+                      )}
+                      {paper.venue && (
+                        <>
+                          <span style={{ color: "#cbd5e1" }}>•</span>
+                          <span style={{ fontSize: "11px", color: "#64748b" }}>
+                            {paper.venue}
+                          </span>
+                        </>
+                      )}
                     </div>
                     <h4
                       onClick={() => handleViewPaper(paper)}
@@ -763,35 +847,125 @@ const ProjectDetailPage = () => {
                   <div className="project-reference-actions">
                     <button
                       type="button"
+                      onClick={() => handleCopyReferenceCitation(paper, "IEEE")}
+                      className="project-btn-cite"
+                      title="Sao chép trích dẫn chuẩn IEEE"
+                    >
+                      IEEE
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyReferenceCitation(paper, "APA")}
+                      className="project-btn-cite"
+                      title="Sao chép trích dẫn chuẩn APA 7th"
+                    >
+                      APA
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAiOpen(true);
+                        sendAiMessage(
+                          `Tóm tắt các phát hiện và đóng góp cốt lõi của bài báo "${paper.title}" trong ngữ cảnh dự án "${project.name}"`,
+                        );
+                      }}
+                      className="project-btn-ai"
+                      title="Tóm tắt bài báo bằng Trợ lý AI"
+                    >
+                      <span
+                        className="material-symbols-outlined"
+                        style={{ fontSize: "15px" }}
+                      >
+                        auto_awesome
+                      </span>
+                      <span>Tóm tắt AI</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => handleViewPaper(paper)}
                       className="project-btn-secondary"
                     >
                       Xem chi tiết
                     </button>
-                    {paper.pdfUrl && (
+                    {hasValidPdfUrl(paper.pdfUrl) && (
                       <a
                         href={paper.pdfUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="project-btn-secondary"
                         style={{ padding: "0.375rem" }}
-                        title="Tải PDF"
+                        title="Mở PDF toàn văn"
                       >
                         <span
                           className="material-symbols-outlined"
-                          style={{ fontSize: "16px" }}
+                          style={{ fontSize: "16px", color: "#dc2626" }}
                         >
                           picture_as_pdf
                         </span>
                       </a>
                     )}
+                    {Boolean(paper.researchDocumentId) && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (
+                            !window.confirm(
+                              `Gỡ tài liệu "${paper.title}" khỏi dự án này?`,
+                            )
+                          ) {
+                            return;
+                          }
+                          const ok = await removePaperFromProject(
+                            project.id,
+                            paper.researchDocumentId,
+                          );
+                          if (ok) {
+                            setDbReferences((prev) =>
+                              prev.filter(
+                                (item) =>
+                                  item.researchDocumentId !==
+                                  paper.researchDocumentId,
+                              ),
+                            );
+                            setProject((prev) => {
+                              if (!prev) return prev;
+                              const next = {
+                                ...prev,
+                                referencesCount: Math.max(
+                                  0,
+                                  (prev.referencesCount || 0) - 1,
+                                ),
+                              };
+                              syncProjectToSession(next);
+                              return next;
+                            });
+                          }
+                        }}
+                        className="project-btn-secondary"
+                        style={{
+                          padding: "0.375rem",
+                          color: "#dc2626",
+                          borderColor: "#fecaca",
+                        }}
+                        title="Gỡ tài liệu khỏi dự án"
+                      >
+                        <span
+                          className="material-symbols-outlined"
+                          style={{ fontSize: "16px" }}
+                        >
+                          link_off
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
 
-              {projectPapers.length === 0 && (
+              {filteredProjectPapers.length === 0 && (
                 <div className="project-pane-empty">
-                  Chưa có tài liệu nào được liên kết vào dự án này.
+                  {projectPapers.length === 0
+                    ? "Chưa có tài liệu nào được liên kết vào dự án này."
+                    : "Không tìm thấy tài liệu nào khớp với từ khóa lọc."}
                 </div>
               )}
             </div>

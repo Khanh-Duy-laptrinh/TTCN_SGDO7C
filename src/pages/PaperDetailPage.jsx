@@ -1,9 +1,22 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useParams, useLocation, useNavigate, Link } from "react-router-dom";
 import { useApp } from "../context/AppContext";
+import { API_BASE } from "../context/features/useProjectFeature";
+import {
+  extractUniqueAffiliations,
+  formatAcademicCitation,
+  hasValidPdfUrl,
+  normalizeDocumentRecord,
+} from "../utils/academic";
 import "../styles/pages/PaperDetailPage.css";
 
 const SELECTED_PAPER_KEY = "research.selectedPaper";
+
+const CITATION_STYLES = [
+  { key: "IEEE", label: "Chuẩn IEEE", hint: "Dạng số thứ tự [1], thông dụng nhất trong Kỹ thuật & CNTT" },
+  { key: "APA", label: "Chuẩn APA 7th", hint: "Tác giả, (Năm), phổ biến trong Khoa học Xã hội & Y sinh" },
+  { key: "BIBTEX", label: "BibTeX", hint: "Mã nguồn trích dẫn dùng trực tiếp cho LaTeX / Overleaf" },
+];
 
 const PaperDetailPage = () => {
   const { id } = useParams();
@@ -13,7 +26,6 @@ const PaperDetailPage = () => {
   const {
     papers,
     openAddPaperModal,
-    setCitationModalOpen,
     showToast,
     setAiOpen,
     setAiContext,
@@ -22,37 +34,41 @@ const PaperDetailPage = () => {
   } = useApp();
 
   const [activeTab, setActiveTab] = useState("abstract");
+  const [citationStyle, setCitationStyle] = useState("IEEE");
+  const [apiPaper, setApiPaper] = useState(null);
+  const [fetchingDetail, setFetchingDetail] = useState(false);
+  const [fetchError, setFetchError] = useState("");
+  const tabsWrapperRef = useRef(null);
 
   const decodedId = id ? decodeURIComponent(id) : "";
 
   // --------------------------------------------------------------------------
-  // [CƠ CHẾ]: Đọc dữ liệu bài báo theo thứ tự ưu tiên:
-  // 1. location.state.paper
-  // 2. sessionStorage.selectedPaper
-  // 3. Bài báo mock/local, nếu vẫn cần tương thích
-  // 4. Nếu không tìm thấy: hiển thị lỗi thay vì fallback sang bài báo đầu tiên
-  // Không gọi API backend để lấy lại bài báo trong luồng này.
+  // [CƠ CHẾ]: Đọc và chuẩn hóa bài báo theo thứ tự ưu tiên + hỗ trợ F5 qua Backend API
+  // - Cách hoạt động :
+  //   1. Dữ liệu truyền trực tiếp từ Router state hoặc vừa tải về qua GET /api/research/:id
+  //   2. Cache trong sessionStorage (research.selectedPaper) nếu khớp ID/DOI
+  //   3. Khả năng tương thích dữ liệu cục bộ nếu có
+  //   4. Nếu URL là ID số nguyên trong DB -> tự động gọi API làm mới dữ liệu thật
+  // - Lưu ý          : Toàn bộ đầu ra đi qua normalizeDocumentRecord để tách bạch PDF & DOI
   // --------------------------------------------------------------------------
-  const paper = useMemo(() => {
-    // 1. location.state.paper
+  const cachedOrLocalPaper = useMemo(() => {
     if (location.state?.paper) {
-      return location.state.paper;
+      return normalizeDocumentRecord(location.state.paper);
     }
 
-    // 2. sessionStorage.selectedPaper
     try {
       const stored = sessionStorage.getItem(SELECTED_PAPER_KEY);
       if (stored) {
         const parsed = JSON.parse(stored);
         if (parsed) {
-          // Khớp ID hoặc nếu không có ID trên URL
           if (
             !decodedId ||
-            parsed.id === decodedId ||
+            String(parsed.id) === decodedId ||
             parsed.doi === decodedId ||
+            parsed.openalexId === decodedId ||
             String(parsed.id) === String(id)
           ) {
-            return parsed;
+            return normalizeDocumentRecord(parsed);
           }
         }
       }
@@ -60,23 +76,110 @@ const PaperDetailPage = () => {
       console.error("Lỗi khi đọc selectedPaper từ sessionStorage:", e);
     }
 
-    // 3. Bài báo mock/local nếu vẫn cần tương thích
     if (decodedId && Array.isArray(papers)) {
       const found = papers.find(
         (p) =>
-          p.id === decodedId ||
-          p.id === id ||
+          String(p.id) === decodedId ||
+          String(p.id) === String(id) ||
           p.doi === decodedId ||
           p.doi === id,
       );
-      if (found) return found;
+      if (found) return normalizeDocumentRecord(found);
     }
 
-    // 4. Không tìm thấy
     return null;
   }, [location.state?.paper, decodedId, id, papers]);
 
-  // Đồng bộ bài báo vào sessionStorage khi có dữ liệu từ location.state
+  // Nếu URL là ID số nguyên (bài đã lưu trong DB), gọi GET /api/research/:id khi chưa có cache hoặc để làm mới dự án liên kết
+  useEffect(() => {
+    const isNumericDbId = /^\d+$/.test(decodedId);
+    if (!isNumericDbId) return undefined;
+
+    let cancelled = false;
+    const loadFromBackend = async () => {
+      if (!cachedOrLocalPaper) {
+        setFetchingDetail(true);
+      }
+      setFetchError("");
+      try {
+        const res = await fetch(`${API_BASE}/api/research/${decodedId}`, {
+          credentials: "include",
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (!cachedOrLocalPaper) {
+            setFetchError(
+              data.message || "Không tìm thấy thông tin bài báo trong hệ thống.",
+            );
+          }
+          return;
+        }
+        if (!cancelled) {
+          const normalized = normalizeDocumentRecord(data);
+          setApiPaper(normalized);
+          try {
+            sessionStorage.setItem(SELECTED_PAPER_KEY, JSON.stringify(normalized));
+          } catch (e) {
+            console.error("Lỗi lưu selectedPaper:", e);
+          }
+        }
+      } catch {
+        if (!cancelled && !cachedOrLocalPaper) {
+          setFetchError("Không thể kết nối máy chủ để tải thông tin bài báo.");
+        }
+      } finally {
+        if (!cancelled) {
+          setFetchingDetail(false);
+        }
+      }
+    };
+
+    loadFromBackend();
+    return () => {
+      cancelled = true;
+    };
+  }, [decodedId]);
+
+  // Cập nhật ngay danh sách dự án liên kết khi người dùng vừa Lưu / Gỡ bài báo
+  useEffect(() => {
+    const handleRefUpdated = async (event) => {
+      const detail = event?.detail || {};
+      const targetId =
+        apiPaper?.researchDocumentId ||
+        cachedOrLocalPaper?.researchDocumentId ||
+        (/^\d+$/.test(decodedId) ? Number(decodedId) : null) ||
+        detail.savedData?.research_document_id;
+
+      if (targetId) {
+        try {
+          const res = await fetch(`${API_BASE}/api/research/${targetId}`, {
+            credentials: "include",
+          });
+          if (res.ok) {
+            const data = await res.json();
+            const normalized = normalizeDocumentRecord(data);
+            setApiPaper(normalized);
+            sessionStorage.setItem(
+              SELECTED_PAPER_KEY,
+              JSON.stringify(normalized),
+            );
+          }
+        } catch {
+          // Bỏ qua lỗi mạng nền
+        }
+      }
+    };
+
+    window.addEventListener("openresearch:reference-updated", handleRefUpdated);
+    return () =>
+      window.removeEventListener(
+        "openresearch:reference-updated",
+        handleRefUpdated,
+      );
+  }, [apiPaper?.researchDocumentId, cachedOrLocalPaper?.researchDocumentId, decodedId]);
+
+  const paper = apiPaper || cachedOrLocalPaper;
+
   useEffect(() => {
     if (paper) {
       try {
@@ -87,79 +190,32 @@ const PaperDetailPage = () => {
     }
   }, [paper]);
 
-  // Chuẩn hóa danh sách tác giả để luôn là array của { name, affiliation }
-  const normalizedAuthors = useMemo(() => {
-    if (!paper?.authors) return [];
-    if (Array.isArray(paper.authors)) {
-      return paper.authors
-        .map((a) => {
-          if (typeof a === "string") return { name: a.trim(), affiliation: "" };
-          return {
-            name: (a.name || a.display_name || "").trim(),
-            affiliation: a.affiliation || "",
-          };
-        })
-        .filter((a) => a.name);
-    }
-    if (typeof paper.authors === "string") {
-      try {
-        const parsed = JSON.parse(paper.authors);
-        if (Array.isArray(parsed)) {
-          return parsed.map((a) => ({
-            name: (typeof a === "string" ? a : a.name || "").trim(),
-            affiliation: typeof a === "object" ? a.affiliation || "" : "",
-          }));
-        }
-      } catch {
-        return paper.authors
-          .split(paper.authors.includes(";") ? ";" : ",")
-          .map((n) => ({ name: n.trim(), affiliation: "" }))
-          .filter((a) => a.name);
-      }
-    }
-    return [];
-  }, [paper?.authors]);
+  const normalizedAuthors = useMemo(() => paper?.authors || [], [paper?.authors]);
+  const affiliations = useMemo(
+    () => extractUniqueAffiliations(normalizedAuthors),
+    [normalizedAuthors],
+  );
 
-  // Lấy danh sách affiliations không trùng lặp
-  const affiliations = useMemo(() => {
-    const list = normalizedAuthors
-      .map((a) => a.affiliation)
-      .filter(Boolean);
-    return [...new Set(list)];
-  }, [normalizedAuthors]);
+  const bibtexContent = useMemo(
+    () => (paper ? formatAcademicCitation(paper, "BIBTEX") : ""),
+    [paper],
+  );
+  const activeCitationText = useMemo(
+    () => (paper ? formatAcademicCitation(paper, citationStyle) : ""),
+    [paper, citationStyle],
+  );
 
-  // Tạo mã BibTeX chuẩn nếu bài báo chưa có trường bibtex
-  const bibtexContent = useMemo(() => {
-    if (!paper) return "";
-    if (paper.bibtex) return paper.bibtex;
-    const firstAuthor = normalizedAuthors[0]?.name || "Author";
-    const authorLastName =
-      firstAuthor.split(" ").pop()?.toLowerCase().replace(/[^a-z0-9]/g, "") ||
-      "paper";
-    const year = paper.year || "";
-    const citeKey = `${authorLastName}${year}`;
-    const authorStr =
-      normalizedAuthors.map((a) => a.name).join(" and ") || "Unknown";
-
-    return `@article{${citeKey},
-  title={${paper.title || "Untitled"}},
-  author={${authorStr}},
-  journal={${paper.venue || "N/A"}},
-  year={${year || "N/A"}},
-  doi={${paper.doi || "N/A"}}
-}`;
-  }, [paper, normalizedAuthors]);
-
-  // Dữ liệu tóm tắt AI an toàn (tránh crash khi bài chưa có aiSummary)
   const aiSummary = useMemo(() => {
-    if (paper?.aiSummary) return paper.aiSummary;
+    if (paper?.aiSummary && paper.aiSummary.researchProblem) {
+      return paper.aiSummary;
+    }
     return {
       researchProblem:
-        "Chưa có phân tích tự động về vấn đề nghiên cứu cho tài liệu này. Bạn có thể nhấn 'Tóm tắt bằng AI' để hệ thống phân tích trực tiếp.",
+        "Chưa có phân tích tự động về vấn đề nghiên cứu cho tài liệu này. Bạn có thể nhấn 'Tóm tắt bằng AI' để trợ lý AI phân tích chi tiết.",
       methodology:
-        "Phương pháp luận và cơ chế nghiên cứu đang chờ phân tích. Sử dụng trợ lý AI bên khung phải để trích xuất nhanh.",
+        "Phương pháp luận và cơ chế nghiên cứu sẽ được tổng hợp từ nội dung bài báo khi bạn gửi yêu cầu sang Trợ lý AI.",
       practicalSignificance:
-        "Ý nghĩa thực tiễn và tiềm năng ứng dụng đang được cập nhật.",
+        "Ý nghĩa thực tiễn và mức độ ứng dụng học thuật đang chờ AI trích xuất.",
     };
   }, [paper?.aiSummary]);
 
@@ -177,9 +233,22 @@ const PaperDetailPage = () => {
     }
   }, [paper, normalizedAuthors, setAiContext, setAiSuggestions]);
 
-  // --------------------------------------------------------------------------
-  // Hiển thị lỗi khi không tìm thấy tài liệu (không fallback sang bài đầu tiên)
-  // --------------------------------------------------------------------------
+  if (fetchingDetail && !paper) {
+    return (
+      <div className="paper-detail-page" style={{ textAlign: "center", paddingTop: "5rem" }}>
+        <span
+          className="material-symbols-outlined dashboard-pulse"
+          style={{ fontSize: "40px", color: "#5138d6" }}
+        >
+          progress_activity
+        </span>
+        <p style={{ marginTop: "0.75rem", color: "#64748b", fontSize: "0.875rem" }}>
+          Đang tải chi tiết tài liệu khoa học...
+        </p>
+      </div>
+    );
+  }
+
   if (!paper) {
     return (
       <div className="paper-detail-page">
@@ -219,8 +288,8 @@ const PaperDetailPage = () => {
               lineHeight: 1.5,
             }}
           >
-            Không có dữ liệu bài báo trong phiên làm việc hiện tại hoặc bài báo
-            không tồn tại. Vui lòng quay lại trang tìm kiếm để chọn bài báo.
+            {fetchError ||
+              "Không có dữ liệu bài báo trong phiên làm việc hiện tại hoặc bài báo không tồn tại. Vui lòng quay lại trung tâm tìm kiếm."}
           </p>
           <div
             style={{
@@ -241,7 +310,7 @@ const PaperDetailPage = () => {
               >
                 search
               </span>
-              <span>Quay lại trang tìm kiếm</span>
+              <span>Quay lại Trung tâm Tìm kiếm</span>
             </button>
           </div>
         </div>
@@ -249,9 +318,14 @@ const PaperDetailPage = () => {
     );
   }
 
-  const handleCopyBibtex = () => {
-    navigator.clipboard.writeText(bibtexContent);
-    showToast("Đã sao chép mã trích dẫn BibTeX vào bộ nhớ tạm!", "success");
+  const handleCopyCitation = (text, label) => {
+    navigator.clipboard.writeText(text);
+    showToast(`Đã sao chép trích dẫn chuẩn ${label} vào bộ nhớ tạm!`, "success");
+  };
+
+  const handleOpenCitationBox = () => {
+    setActiveTab("citation");
+    tabsWrapperRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   const handleAiSummarize = () => {
@@ -259,11 +333,12 @@ const PaperDetailPage = () => {
     sendAiMessage(`Tóm tắt các đóng góp cốt lõi của bài báo "${paper.title}"`);
   };
 
-  const isOpenAccess = Boolean(paper.openAccess || paper.is_open_access);
+  const hasPdf = hasValidPdfUrl(paper.pdfUrl);
+  const doiUrl = paper.doi ? `https://doi.org/${paper.doi}` : paper.documentUrl;
 
   return (
     <div className="paper-detail-page">
-      {/* Breadcrumb & Contextual Nav */}
+      {/* Breadcrumb & Contextual Academic Badges */}
       <div className="paper-breadcrumb-bar">
         <nav aria-label="Breadcrumb" className="paper-breadcrumb">
           <Link to="/dashboard" className="paper-breadcrumb-link">
@@ -277,22 +352,39 @@ const PaperDetailPage = () => {
           </Link>
           <span className="paper-breadcrumb-separator">/</span>
           <Link to="/search" className="paper-breadcrumb-link">
-            Tìm kiếm bài báo
+            Tìm kiếm &amp; Học liệu
           </Link>
           <span className="paper-breadcrumb-separator">/</span>
           <span className="paper-breadcrumb-current">{paper.title}</span>
         </nav>
 
-        <div>
-          {isOpenAccess ? (
-            <span className="paper-openaccess-pill">
-              <span className="paper-openaccess-dot" />
-              Truy cập mở (Open Access / arXiv)
+        <div className="paper-detail-badges-group">
+          <span className="paper-citation-count-pill">
+            <span
+              className="material-symbols-outlined"
+              style={{ fontSize: "14px" }}
+            >
+              format_quote
             </span>
+            {(paper.citationCount || 0).toLocaleString("vi-VN")} lượt trích dẫn
+          </span>
+
+          {paper.openAccess ? (
+            <>
+              <span className="paper-openaccess-pill">
+                <span className="paper-openaccess-dot" />
+                Truy cập mở (Open Access)
+              </span>
+              {paper.oaStatus && (
+                <span className="paper-oa-tier-badge">
+                  Hạng {paper.oaStatus}
+                </span>
+              )}
+            </>
           ) : (
             <span
               className="paper-openaccess-pill"
-              style={{ background: "#f1f5f9", color: "#64748b" }}
+              style={{ background: "#f1f5f9", color: "#64748b", borderColor: "#e2e8f0" }}
             >
               Tài liệu tiêu chuẩn
             </span>
@@ -308,29 +400,70 @@ const PaperDetailPage = () => {
               <span className="paper-hero-venue">{paper.venue}</span>
             )}
             {paper.doi && (
-              <span className="paper-hero-doi">DOI: {paper.doi}</span>
+              <a
+                href={`https://doi.org/${paper.doi}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="paper-hero-doi-link"
+              >
+                DOI: {paper.doi}
+                <span
+                  className="material-symbols-outlined"
+                  style={{ fontSize: "13px" }}
+                >
+                  open_in_new
+                </span>
+              </a>
             )}
             {paper.year && (
               <>
                 <span className="paper-hero-dot">•</span>
                 <span className="paper-hero-year">
-                  Năm xuất bản: {paper.year}
+                  Năm xuất bản: <strong>{paper.year}</strong>
                 </span>
               </>
             )}
+            <span className="paper-hero-dot">•</span>
+            <span className="paper-hero-year">
+              {paper.inSystem ? "Đã lưu trong hệ thống" : "Nguồn: OpenAlex"}
+            </span>
           </div>
 
           <h1 className="paper-hero-title">{paper.title}</h1>
 
           <div className="paper-hero-authors-wrap">
             <div className="paper-hero-authors">
-              {normalizedAuthors.map((author, index) => (
-                <span key={index} className="paper-hero-author">
-                  {author.name}
-                  {index < normalizedAuthors.length - 1 ? "," : ""}
-                </span>
-              ))}
+              {normalizedAuthors.length > 0 ? (
+                normalizedAuthors.map((author, index) => (
+                  <span
+                    key={`${author.name}-${index}`}
+                    className="paper-hero-author"
+                    title={author.affiliation || author.name}
+                  >
+                    {author.name}
+                    {author.orcid && (
+                      <a
+                        href={
+                          author.orcid.startsWith("http")
+                            ? author.orcid
+                            : `https://orcid.org/${author.orcid}`
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="paper-orcid-link"
+                        title="Hồ sơ ORCID tác giả"
+                      >
+                        [ORCID]
+                      </a>
+                    )}
+                    {index < normalizedAuthors.length - 1 ? "," : ""}
+                  </span>
+                ))
+              ) : (
+                <span style={{ color: "#64748b" }}>Chưa có thông tin tác giả</span>
+              )}
             </div>
+
             <div className="paper-hero-affiliation">
               <span
                 className="material-symbols-outlined"
@@ -344,27 +477,68 @@ const PaperDetailPage = () => {
                   : paper.venue || "Tài liệu học thuật nghiên cứu"}
               </span>
             </div>
+
+            {Array.isArray(paper.projects) && paper.projects.length > 0 && (
+              <div className="paper-linked-projects-row">
+                <span>Đang lưu trong dự án:</span>
+                {paper.projects.map((proj) => (
+                  <button
+                    key={proj.project_id}
+                    type="button"
+                    onClick={() => navigate(`/projects/${proj.project_id}`)}
+                    className="paper-linked-project-chip"
+                    title={proj.project_name}
+                  >
+                    <span
+                      className="material-symbols-outlined"
+                      style={{ fontSize: "13px" }}
+                    >
+                      folder
+                    </span>
+                    {proj.project_code} — {proj.project_name}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
         {/* Action Toolbar */}
         <div className="paper-hero-actions-bar">
           <div className="paper-hero-btn-group">
-            <button
-              type="button"
-              onClick={() => openAddPaperModal(paper)}
-              className="paper-btn-primary"
-            >
-              <span
-                className="material-symbols-outlined"
-                style={{ fontSize: "18px" }}
-              >
-                folder_special
-              </span>
-              <span>Thêm vào Dự án nghiên cứu</span>
-            </button>
+            {(() => {
+              const savedProjects = Array.isArray(paper.projects)
+                ? paper.projects
+                : [];
+              const isSaved = savedProjects.length > 0;
+              return (
+                <button
+                  type="button"
+                  onClick={() => openAddPaperModal(paper)}
+                  className={isSaved ? "paper-btn-saved" : "paper-btn-primary"}
+                  title={
+                    isSaved
+                      ? `Bài báo đang lưu tại ${savedProjects.length} dự án — bấm để quản lý`
+                      : "Thêm bài báo vào dự án nghiên cứu"
+                  }
+                >
+                  <span
+                    className="material-symbols-outlined"
+                    style={{ fontSize: "18px" }}
+                  >
+                    {isSaved ? "bookmark_added" : "folder_special"}
+                  </span>
+                  <span>
+                    {isSaved
+                      ? `Đã lưu (${savedProjects.length} dự án)`
+                      : "Thêm vào Dự án nghiên cứu"}
+                  </span>
+                </button>
+              );
+            })()}
 
-            {paper.pdfUrl && (
+            {/* CHỈ hiện nút Xem / Tải PDF khi có URL PDF thực sự hợp lệ */}
+            {hasPdf && (
               <a
                 href={paper.pdfUrl}
                 target="_blank"
@@ -373,11 +547,35 @@ const PaperDetailPage = () => {
               >
                 <span
                   className="material-symbols-outlined"
-                  style={{ fontSize: "18px", color: "#475569" }}
+                  style={{ fontSize: "18px", color: "#dc2626" }}
                 >
                   picture_as_pdf
                 </span>
-                <span>Xem PDF / Bài báo gốc</span>
+                <span>Xem / Tải PDF</span>
+                <span
+                  className="material-symbols-outlined"
+                  style={{ fontSize: "14px", color: "#94a3b8" }}
+                >
+                  open_in_new
+                </span>
+              </a>
+            )}
+
+            {/* Tách riêng nút Trang gốc nhà xuất bản / DOI */}
+            {doiUrl && (
+              <a
+                href={doiUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="paper-btn-secondary"
+              >
+                <span
+                  className="material-symbols-outlined"
+                  style={{ fontSize: "18px", color: "#475569" }}
+                >
+                  language
+                </span>
+                <span>Trang gốc bài báo</span>
                 <span
                   className="material-symbols-outlined"
                   style={{ fontSize: "14px", color: "#94a3b8" }}
@@ -389,16 +587,16 @@ const PaperDetailPage = () => {
 
             <button
               type="button"
-              onClick={() => setCitationModalOpen(true)}
+              onClick={handleOpenCitationBox}
               className="paper-btn-secondary"
             >
               <span
                 className="material-symbols-outlined"
-                style={{ fontSize: "18px", color: "#475569" }}
+                style={{ fontSize: "18px", color: "#5138d6" }}
               >
                 format_quote
               </span>
-              <span>Trích dẫn</span>
+              <span>Trích dẫn (IEEE / APA / BibTeX)</span>
             </button>
           </div>
 
@@ -419,9 +617,8 @@ const PaperDetailPage = () => {
         </div>
       </div>
 
-      {/* Two-Tab Section */}
-      <div className="paper-tabs-wrapper">
-        {/* Tab Headers */}
+      {/* Three-Tab Section */}
+      <div className="paper-tabs-wrapper" ref={tabsWrapperRef}>
         <div className="paper-tab-nav">
           <button
             type="button"
@@ -434,7 +631,7 @@ const PaperDetailPage = () => {
             >
               article
             </span>
-            <span>Tóm tắt</span>
+            <span>Tóm tắt &amp; Phân tích AI</span>
           </button>
           <button
             type="button"
@@ -447,14 +644,26 @@ const PaperDetailPage = () => {
             >
               info
             </span>
-            <span>Thông tin bài báo</span>
+            <span>Thông tin xuất bản</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("citation")}
+            className={`paper-tab-btn ${activeTab === "citation" ? "active" : ""}`}
+          >
+            <span
+              className="material-symbols-outlined"
+              style={{ fontSize: "18px" }}
+            >
+              format_quote
+            </span>
+            <span>Trích dẫn học thuật</span>
           </button>
         </div>
 
         {/* Tab 1: Abstract & AI Academic Summary */}
         {activeTab === "abstract" && (
           <div className="paper-tab-pane">
-            {/* AI Summary Block */}
             <div className="paper-ai-summary-card">
               <div className="paper-ai-summary-header">
                 <div
@@ -528,7 +737,6 @@ const PaperDetailPage = () => {
               </div>
             </div>
 
-            {/* Original Abstract */}
             <div className="paper-abstract-section">
               <div className="paper-abstract-header">
                 <span
@@ -543,7 +751,7 @@ const PaperDetailPage = () => {
               </div>
               <div className="paper-abstract-content">
                 {paper.abstract ||
-                  "Chưa có nội dung tóm tắt chi tiết cho bài báo này."}
+                  "Chưa có nội dung tóm tắt chi tiết cho bài báo này từ nguồn dữ liệu."}
               </div>
             </div>
           </div>
@@ -584,11 +792,34 @@ const PaperDetailPage = () => {
                     </dd>
                   </div>
                   <div className="paper-dl-row">
+                    <dt className="paper-dl-term">Số lượt trích dẫn</dt>
+                    <dd className="paper-dl-desc" style={{ fontWeight: 700, color: "#b45309" }}>
+                      {(paper.citationCount || 0).toLocaleString("vi-VN")}
+                    </dd>
+                  </div>
+                  <div className="paper-dl-row">
                     <dt className="paper-dl-term">Chế độ truy cập</dt>
                     <dd className="paper-dl-desc">
-                      {isOpenAccess
-                        ? "Truy cập mở (Open Access)"
+                      {paper.openAccess
+                        ? `Truy cập mở${paper.oaStatus ? ` (${paper.oaStatus.toUpperCase()})` : ""}`
                         : "Tiêu chuẩn / Đóng phí"}
+                    </dd>
+                  </div>
+                  <div className="paper-dl-row">
+                    <dt className="paper-dl-term">File PDF toàn văn</dt>
+                    <dd className="paper-dl-desc">
+                      {hasPdf ? (
+                        <a
+                          href={paper.pdfUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ color: "#5138d6", fontWeight: 600 }}
+                        >
+                          Có sẵn (Mở PDF)
+                        </a>
+                      ) : (
+                        <span style={{ color: "#64748b" }}>Không khả dụng</span>
+                      )}
                     </dd>
                   </div>
                 </dl>
@@ -642,7 +873,7 @@ const PaperDetailPage = () => {
                           fontWeight: 500,
                         }}
                       >
-                        Tổ chức nghiên cứu:
+                        Đơn vị công tác / Tổ chức nghiên cứu:
                       </span>
                       <div className="paper-affil-pills">
                         {affiliations.map((affil, idx) => (
@@ -657,7 +888,6 @@ const PaperDetailPage = () => {
               </div>
             </div>
 
-            {/* BibTeX Box */}
             <div className="paper-bibtex-section">
               <div className="paper-bibtex-header">
                 <span
@@ -677,7 +907,7 @@ const PaperDetailPage = () => {
                 </span>
                 <button
                   type="button"
-                  onClick={handleCopyBibtex}
+                  onClick={() => handleCopyCitation(bibtexContent, "BibTeX")}
                   className="paper-bibtex-copy-btn"
                 >
                   <span
@@ -690,6 +920,62 @@ const PaperDetailPage = () => {
                 </button>
               </div>
               <pre className="paper-bibtex-code">{bibtexContent}</pre>
+            </div>
+          </div>
+        )}
+
+        {/* Tab 3: Hộp Trích dẫn 3 chuẩn (IEEE / APA 7th / BibTeX) */}
+        {activeTab === "citation" && (
+          <div className="paper-tab-pane">
+            <div className="paper-citation-styles-card">
+              <div className="paper-citation-style-tabs">
+                <div className="paper-citation-style-group" role="tablist">
+                  {CITATION_STYLES.map((st) => (
+                    <button
+                      key={st.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={citationStyle === st.key}
+                      onClick={() => setCitationStyle(st.key)}
+                      className={`paper-citation-style-btn ${citationStyle === st.key ? "is-active" : ""}`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleCopyCitation(activeCitationText, citationStyle)
+                  }
+                  className="paper-btn-primary"
+                  style={{ padding: "0.45rem 0.9rem", fontSize: "0.75rem" }}
+                >
+                  <span
+                    className="material-symbols-outlined"
+                    style={{ fontSize: "16px" }}
+                  >
+                    content_copy
+                  </span>
+                  <span>Sao chép trích dẫn {citationStyle}</span>
+                </button>
+              </div>
+
+              <p style={{ margin: 0, fontSize: "0.75rem", color: "#64748b" }}>
+                {
+                  CITATION_STYLES.find((st) => st.key === citationStyle)
+                    ?.hint
+                }
+              </p>
+
+              {citationStyle === "BIBTEX" ? (
+                <pre className="paper-bibtex-code">{activeCitationText}</pre>
+              ) : (
+                <div className="paper-citation-preview-box">
+                  {activeCitationText}
+                </div>
+              )}
             </div>
           </div>
         )}

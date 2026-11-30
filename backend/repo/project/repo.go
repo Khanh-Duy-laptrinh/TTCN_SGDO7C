@@ -26,6 +26,7 @@ type Repository interface {
 	CheckUserMembership(ctx context.Context, projectID uint, userID uint) (bool, error)
 	Update(ctx context.Context, projectID uint, updates map[string]interface{}) error
 	CountStatsByUserID(ctx context.Context, userID uint) (total int64, active int64, completed int64, err error)
+	CountStatusBreakdownByUserID(ctx context.Context, userID uint) (total int64, active int64, onHold int64, completed int64, archived int64, err error)
 	ListMembers(ctx context.Context, projectID uint) ([]projectmodel.ProjectMemberResponse, error)
 	AddMember(ctx context.Context, projectID uint, userID uint) error
 	RemoveMember(ctx context.Context, projectID uint, targetUserID uint) error
@@ -147,6 +148,9 @@ func buildProjectFilterClause(userID uint, status string, category string, searc
 	if status != "" && !strings.EqualFold(status, "ALL") {
 		where += " AND UPPER(p.status) = ?"
 		args = append(args, strings.ToUpper(strings.TrimSpace(status)))
+	} else {
+		// Tab "Tất cả" mặc định ẩn các dự án đã chuyển vào Kho lưu trữ (xóa mềm)
+		where += " AND UPPER(p.status) <> 'ARCHIVED'"
 	}
 
 	if category != "" {
@@ -366,24 +370,39 @@ func (r *repository) Update(ctx context.Context, projectID uint, updates map[str
 }
 
 func (r *repository) CountStatsByUserID(ctx context.Context, userID uint) (total int64, active int64, completed int64, err error) {
+	t, a, _, c, _, e := r.CountStatusBreakdownByUserID(ctx, userID)
+	return t, a, c, e
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Thống kê đầy đủ số lượng dự án theo từng trạng thái cho các tab lọc
+// - Cách hoạt động : Total chỉ đếm các dự án đang vận hành (khác ARCHIVED);
+//                    đếm tách riêng ON_HOLD và ARCHIVED để phục vụ tab Lưu trữ
+// - Lưu ý          : Không có
+// --------------------------------------------------------------------------
+func (r *repository) CountStatusBreakdownByUserID(ctx context.Context, userID uint) (total int64, active int64, onHold int64, completed int64, archived int64, err error) {
 	baseQuery := `
 		SELECT 
-			COUNT(*) as total,
+			SUM(CASE WHEN UPPER(p.status) <> 'ARCHIVED' THEN 1 ELSE 0 END) as total,
 			SUM(CASE WHEN UPPER(p.status) = 'ACTIVE' THEN 1 ELSE 0 END) as active,
-			SUM(CASE WHEN UPPER(p.status) = 'COMPLETED' THEN 1 ELSE 0 END) as completed
+			SUM(CASE WHEN UPPER(p.status) = 'ON_HOLD' THEN 1 ELSE 0 END) as on_hold,
+			SUM(CASE WHEN UPPER(p.status) = 'COMPLETED' THEN 1 ELSE 0 END) as completed,
+			SUM(CASE WHEN UPPER(p.status) = 'ARCHIVED' THEN 1 ELSE 0 END) as archived
 		FROM project p
 		WHERE (p.owner_id = ? OR p.id IN (SELECT pm.project_id FROM project_member pm WHERE pm.user_id = ? AND pm.status = 'ACTIVE' AND pm.leave_at IS NULL))
 	`
 	type counts struct {
 		Total     int64 `gorm:"column:total"`
 		Active    int64 `gorm:"column:active"`
+		OnHold    int64 `gorm:"column:on_hold"`
 		Completed int64 `gorm:"column:completed"`
+		Archived  int64 `gorm:"column:archived"`
 	}
 	var res counts
 	if err := r.db.WithContext(ctx).Raw(baseQuery, userID, userID).Scan(&res).Error; err != nil {
-		return 0, 0, 0, err
+		return 0, 0, 0, 0, 0, err
 	}
-	return res.Total, res.Active, res.Completed, nil
+	return res.Total, res.Active, res.OnHold, res.Completed, res.Archived, nil
 }
 
 type memberRow struct {

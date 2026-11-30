@@ -112,7 +112,8 @@ func (r *repository) GetRecentProjects(ctx context.Context, userID uint, limit i
 			COALESCE((SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND UPPER(t.status) = 'DONE'), 0) AS completed_tasks
 		FROM project p
 		LEFT JOIN category c ON p.category_id = c.id
-		WHERE p.owner_id = ? OR p.id IN (SELECT pm.project_id FROM project_member pm WHERE pm.user_id = ? AND pm.status = 'ACTIVE' AND pm.leave_at IS NULL)
+		WHERE UPPER(p.status) <> 'ARCHIVED'
+		  AND (p.owner_id = ? OR p.id IN (SELECT pm.project_id FROM project_member pm WHERE pm.user_id = ? AND pm.status = 'ACTIVE' AND pm.leave_at IS NULL))
 		ORDER BY p.updated_at DESC, p.id DESC
 		LIMIT ?
 	`
@@ -164,17 +165,21 @@ func (r *repository) GetRecentProjects(ctx context.Context, userID uint, limit i
 }
 
 type paperRow struct {
-	ID          uint      `gorm:"column:id"`
-	Title       string    `gorm:"column:title"`
-	Authors     string    `gorm:"column:authors"`
-	Year        int       `gorm:"column:year"`
-	DOI         string    `gorm:"column:doi"`
-	Venue       string    `gorm:"column:venue"`
-	OpenAccess  bool      `gorm:"column:open_access"`
-	Abstract    string    `gorm:"column:abstract"`
-	DocumentURL string    `gorm:"column:document_url"`
-	FileURL     string    `gorm:"column:file_url"`
-	CreatedAt   time.Time `gorm:"column:created_at"`
+	ID            uint      `gorm:"column:id"`
+	Title         string    `gorm:"column:title"`
+	Authors       string    `gorm:"column:authors"`
+	Year          int       `gorm:"column:year"`
+	DOI           string    `gorm:"column:doi"`
+	Venue         string    `gorm:"column:venue"`
+	CitationCount uint64    `gorm:"column:citation_count"`
+	OpenAccess    bool      `gorm:"column:open_access"`
+	OAStatus      string    `gorm:"column:oa_status"`
+	OpenAlexID    string    `gorm:"column:openalex_id"`
+	Source        string    `gorm:"column:source"`
+	Abstract      string    `gorm:"column:abstract"`
+	DocumentURL   string    `gorm:"column:document_url"`
+	FileURL       string    `gorm:"column:file_url"`
+	CreatedAt     time.Time `gorm:"column:created_at"`
 }
 
 func parseAuthors(raw string) string {
@@ -220,7 +225,11 @@ func (r *repository) GetRecentPapers(ctx context.Context, userID uint, limit int
 			COALESCE(NULLIF(rd.publication_year, 0), YEAR(rd.created_at)) AS year,
 			COALESCE(rd.doi, '') AS doi,
 			COALESCE(NULLIF(rd.venue, ''), rd.source, 'OpenResearch') AS venue,
+			COALESCE(rd.citation_count, 0) AS citation_count,
 			rd.is_open_access AS open_access,
+			COALESCE(rd.oa_status, '') AS oa_status,
+			COALESCE(rd.openalex_id, '') AS openalex_id,
+			COALESCE(rd.source, 'openalex') AS source,
 			COALESCE(rd.abstract, '') AS abstract,
 			COALESCE(rd.document_url, '') AS document_url,
 			COALESCE(rd.file_url, '') AS file_url,
@@ -242,16 +251,20 @@ func (r *repository) GetRecentPapers(ctx context.Context, userID uint, limit int
 	papers := make([]dashmodel.PaperItem, 0, len(rows))
 	for _, row := range rows {
 		papers = append(papers, dashmodel.PaperItem{
-			ID:          row.ID,
-			Title:       row.Title,
-			Authors:     parseAuthors(row.Authors),
-			Year:        row.Year,
-			DOI:         row.DOI,
-			Venue:       row.Venue,
-			OpenAccess:  row.OpenAccess,
-			Abstract:    row.Abstract,
-			DocumentURL: row.DocumentURL,
-			FileURL:     row.FileURL,
+			ID:            row.ID,
+			Title:         row.Title,
+			Authors:       parseAuthors(row.Authors),
+			Year:          row.Year,
+			DOI:           row.DOI,
+			Venue:         row.Venue,
+			CitationCount: row.CitationCount,
+			OpenAccess:    row.OpenAccess,
+			OAStatus:      strings.TrimSpace(row.OAStatus),
+			OpenAlexID:    strings.TrimSpace(row.OpenAlexID),
+			Source:        strings.TrimSpace(row.Source),
+			Abstract:      row.Abstract,
+			DocumentURL:   row.DocumentURL,
+			FileURL:       row.FileURL,
 		})
 	}
 
@@ -259,12 +272,62 @@ func (r *repository) GetRecentPapers(ctx context.Context, userID uint, limit int
 }
 
 type taskRow struct {
-	ID             uint      `gorm:"column:id"`
-	ProjectID      uint      `gorm:"column:project_id"`
-	Name           string    `gorm:"column:name"`
-	RelatedProject string    `gorm:"column:related_project"`
-	Status         string    `gorm:"column:status"`
-	CreatedAt      time.Time `gorm:"column:created_at"`
+	ID             uint       `gorm:"column:id"`
+	ProjectID      uint       `gorm:"column:project_id"`
+	Name           string     `gorm:"column:name"`
+	RelatedProject string     `gorm:"column:related_project"`
+	Priority       string     `gorm:"column:priority"`
+	Status         string     `gorm:"column:status"`
+	DueDate        *time.Time `gorm:"column:due_date"`
+	CreatedAt      time.Time  `gorm:"column:created_at"`
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Tính nhãn ưu tiên và cảnh báo hạn 3 cấp cho công việc Dashboard
+// - Cách hoạt động : Chuẩn hóa priority sang tiếng Việt và so sánh ngày due_date
+//                    với ngày hiện tại (đồng bộ công thức của phân hệ Task Kanban)
+// - Lưu ý          : Các task đã DONE hoặc CANCELLED luôn trả về NORMAL
+// --------------------------------------------------------------------------
+func resolveTaskPriorityAndDeadline(priority string, dueDate *time.Time, status string, now time.Time) (string, string, string, string, string) {
+	p := strings.ToUpper(strings.TrimSpace(priority))
+	pLabel := "Trung bình"
+	switch p {
+	case "URGENT":
+		pLabel = "Khẩn cấp"
+	case "HIGH":
+		pLabel = "Cao"
+	case "LOW":
+		pLabel = "Thấp"
+	default:
+		p = "MEDIUM"
+		pLabel = "Trung bình"
+	}
+
+	if dueDate == nil {
+		return p, pLabel, "", "NORMAL", ""
+	}
+
+	dueLocal := dueDate.In(time.Local)
+	dueDateStr := dueLocal.Format("2006-01-02")
+	if status == "DONE" || status == "CANCELLED" {
+		return p, pLabel, dueDateStr, "NORMAL", ""
+	}
+
+	nowLocal := now.In(time.Local)
+	todayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, time.Local)
+	dueDayStart := time.Date(dueLocal.Year(), dueLocal.Month(), dueLocal.Day(), 0, 0, 0, 0, time.Local)
+	daysRemaining := int(dueDayStart.Sub(todayStart) / (24 * time.Hour))
+
+	switch {
+	case daysRemaining < 0:
+		return p, pLabel, dueDateStr, "OVERDUE", fmt.Sprintf("Quá hạn %d ngày", -daysRemaining)
+	case daysRemaining == 0:
+		return p, pLabel, dueDateStr, "DUE_TODAY", "Hạn hôm nay"
+	case daysRemaining <= 2:
+		return p, pLabel, dueDateStr, "DUE_SOON", fmt.Sprintf("Còn %d ngày", daysRemaining)
+	default:
+		return p, pLabel, dueDateStr, "NORMAL", fmt.Sprintf("Còn %d ngày", daysRemaining)
+	}
 }
 
 func (r *repository) GetRecentTasks(ctx context.Context, userID uint, limit int) ([]dashmodel.TaskItem, error) {
@@ -280,7 +343,9 @@ func (r *repository) GetRecentTasks(ctx context.Context, userID uint, limit int)
 			t.project_id,
 			t.title AS name,
 			COALESCE(p.project_name, '') AS related_project,
+			COALESCE(t.priority, 'MEDIUM') AS priority,
 			t.status,
+			t.due_date,
 			t.created_at
 		FROM task t
 		LEFT JOIN project p ON t.project_id = p.id
@@ -294,6 +359,7 @@ func (r *repository) GetRecentTasks(ctx context.Context, userID uint, limit int)
 		return nil, err
 	}
 
+	now := time.Now()
 	tasks := make([]dashmodel.TaskItem, 0, len(rows))
 	for _, row := range rows {
 		// Chuẩn hóa status công việc dự án theo chk_task_status: TODO/IN_PROGRESS/REVIEW/DONE/CANCELLED
@@ -319,6 +385,8 @@ func (r *repository) GetRecentTasks(ctx context.Context, userID uint, limit int)
 			statusLabel = status
 		}
 
+		priority, priorityLabel, dueDateStr, deadlineStatus, deadlineLabel := resolveTaskPriorityAndDeadline(row.Priority, row.DueDate, status, now)
+
 		timeStr := row.CreatedAt.Format("2006-01-02 15:04")
 		if time.Since(row.CreatedAt) < time.Minute*5 {
 			timeStr = "Vừa xong"
@@ -331,8 +399,13 @@ func (r *repository) GetRecentTasks(ctx context.Context, userID uint, limit int)
 			Type:           "project_task",
 			TypeLabel:      "Công việc dự án",
 			RelatedProject: row.RelatedProject,
+			Priority:       priority,
+			PriorityLabel:  priorityLabel,
 			Status:         status,
 			StatusLabel:    statusLabel,
+			DueDate:        dueDateStr,
+			DeadlineStatus: deadlineStatus,
+			DeadlineLabel:  deadlineLabel,
 			Timestamp:      timeStr,
 		})
 	}

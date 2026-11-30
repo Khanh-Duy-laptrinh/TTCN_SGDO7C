@@ -1,6 +1,13 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { useApp } from "../../context/AppContext";
+import {
+  buildMemberColorMap,
+  getMemberColor,
+  buildMemberDisplayNameMap,
+  getMemberDisplayName,
+  getMemberInitials,
+} from "../../utils/memberColors";
 import "./Modal.css";
 import "./ProjectMemberModal.css";
 const ProjectMemberModal = ({
@@ -19,6 +26,12 @@ const ProjectMemberModal = ({
   );
   const [members, setMembers] = useState([]);
   const [loading, setLoading] = useState(true);
+
+  const memberColorMap = useMemo(() => buildMemberColorMap(members), [members]);
+  const memberDisplayNameMap = useMemo(
+    () => buildMemberDisplayNameMap(members),
+    [members],
+  );
   const [errorMsg, setErrorMsg] = useState(null);
   const [emailInput, setEmailInput] = useState("");
   const [isAdding, setIsAdding] = useState(false);
@@ -123,8 +136,8 @@ const ProjectMemberModal = ({
       currentUser?.id === String(member.user_id) ||
       currentUser?.email === member.email;
     const confirmMsg = isSelfLeave
-      ? "Bạn có chắc chắn muốn rời khỏi dự án nghiên cứu này?"
-      : `Bạn có chắc chắn muốn xóa "${member.user_name}" khỏi dự án này?`;
+      ? "Bạn có chắc chắn muốn rời khỏi dự án nghiên cứu này?\n\nLưu ý: Các công việc chưa kết thúc (Chờ thực hiện, Đang thực hiện, Chờ nghiệm thu) mà bạn đang phụ trách sẽ tự động gỡ phân công để Chủ nhiệm giao lại."
+      : `Bạn có chắc chắn muốn xóa "${member.user_name}" khỏi dự án này?\n\nLưu ý: Các công việc chưa kết thúc (Chờ thực hiện, Đang thực hiện, Chờ nghiệm thu) của thành viên này sẽ tự động gỡ phân công.`;
     if (!window.confirm(confirmMsg)) {
       return;
     }
@@ -287,7 +300,9 @@ const ProjectMemberModal = ({
                 Chưa có thành viên nào trong đề tài.
               </div> : <div className="member-list">
                 {members.map((m) => {
-    const initial = (m.user_name || "U")[0].toUpperCase();
+    const memberColor = getMemberColor(m.user_id, memberColorMap);
+    const displayName = getMemberDisplayName(m, memberDisplayNameMap, m.user_name);
+    const initial = getMemberInitials(displayName || m.user_name);
     const isCurrent = Boolean(m.is_current) || currentUser?.id === String(m.user_id) || currentUser?.email === m.email;
     const canRemove = !m.is_owner && (isProjectOwner || isCurrent);
     return <div
@@ -300,10 +315,15 @@ const ProjectMemberModal = ({
     }
                         {m.avatar_url ? <img
       src={m.avatar_url}
-      alt={m.user_name}
+      alt={displayName}
       className="member-avatar"
+      style={{ border: `2px solid ${memberColor.dot}` }}
     /> : <div
-      className={`member-avatar member-avatar-fallback ${m.is_owner ? "member-avatar-owner" : "member-avatar-member"}`}
+      className="member-avatar member-avatar-fallback"
+      style={{
+        backgroundColor: memberColor.avatarBg,
+        color: memberColor.avatarText,
+      }}
     >
                             {initial}
                           </div>}
@@ -313,8 +333,12 @@ const ProjectMemberModal = ({
     }
                         <div className="member-info">
                           <div className="member-name-line">
+                            <span
+                              className="member-color-dot"
+                              style={{ backgroundColor: memberColor.dot }}
+                            />
                             <span className="member-name">
-                              {m.user_name}
+                              {displayName}
                             </span>
                             {isCurrent && <span className="member-you">
                                 Bạn

@@ -2,19 +2,68 @@ package rsdocument
 
 import "strings"
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Thông tin dự án mà bài báo đang được liên kết trong reference_document
+// - Cách hoạt động : Gắn kèm vào kết quả tìm kiếm để người dùng nhận diện bài đã lưu
+// - Lưu ý          : Chỉ trả về các dự án mà người dùng hiện tại còn quyền truy cập
+// --------------------------------------------------------------------------
+type ProjectTag struct {
+	ProjectID   uint   `json:"project_id"`
+	ProjectCode string `json:"project_code"`
+	ProjectName string `json:"project_name"`
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Cấu trúc thống kê nhanh (Facets) phục vụ cột Refine Results bên phải
+// - Cách hoạt động : Đếm số lượng bài báo theo Venue và OA Status từ tập kết quả lọc được
+// - Lưu ý          : Không có
+// --------------------------------------------------------------------------
+type FacetOption struct {
+	Value string `json:"value"`
+	Count int    `json:"count"`
+}
+
+type SearchFacets struct {
+	Venues     []FacetOption `json:"venues"`
+	OAStatuses []FacetOption `json:"oa_statuses"`
+}
+
+type SearchDocumentsResponse struct {
+	Results         []EntitySearchResult `json:"results"`
+	Total           int64                `json:"total"`
+	Page            int                  `json:"page"`
+	PageSize        int                  `json:"page_size"`
+	Facets          SearchFacets         `json:"facets"`
+	ExternalWarning string               `json:"external_warning,omitempty"`
+}
+
+// WorkAuthorInfo chuẩn hóa tác giả kèm đơn vị công tác & ORCID khi lưu/trả JSON
+type WorkAuthorInfo struct {
+	Name        string `json:"name"`
+	Affiliation string `json:"affiliation,omitempty"`
+	ORCID       string `json:"orcid,omitempty"`
+}
+
 type EntitySearchResult struct {
-	ID              uint   `json:"id" gorm:"primaryKey"`
-	Title           string `json:"title" gorm:"size:500;not null"`
-	Authors         string `json:"authors" gorm:"type:json"`
-	PublicationYear uint16 `json:"publication_year"`
-	Venue           string `json:"venue" gorm:"size:500"`         // Tạp chí/hội nghị
-	DOI             string `json:"doi" gorm:"size:255;index"`     // mã định danh vĩnh viễn
-	CitationCount   uint64 `json:"citation_count"`                // Số lần trích dẫn
-	IsOpenAccess    bool   `json:"is_open_access"`                //Bài có toàn văn mở hay không
-	OAStatus        string `json:"oa_status"`                     // Trạng thái OA (gold, green, hybrid, bronze, closed)
-	OpenAccessURL   string `json:"open_access_url"`               // URL bản mở trực tiếp từ OpenAlex
-	DocumentURL     string `json:"document_url" gorm:"size:2048"` //Trang gốc
-	FileURL         string `json:"file_url" gorm:"size:2048"`     // Đường dẫn file pdf
+	ID              uint         `json:"id" gorm:"primaryKey"`
+	Source          string       `json:"source"`
+	InSystem        bool         `json:"in_system"`
+	OpenAlexID      string       `json:"openalex_id"`
+	ArxivID         string       `json:"arxiv_id,omitempty"`
+	Title           string       `json:"title" gorm:"size:500;not null"`
+	Authors         string       `json:"authors" gorm:"type:json"`
+	Abstract        string       `json:"abstract"`
+	PublicationYear uint16       `json:"publication_year"`
+	Venue           string       `json:"venue" gorm:"size:500"`         // Tạp chí/hội nghị
+	DOI             string       `json:"doi" gorm:"size:255;index"`     // mã định danh vĩnh viễn
+	CitationCount   uint64       `json:"citation_count"`                // Số lần trích dẫn
+	IsOpenAccess    bool         `json:"is_open_access"`                // Bài có toàn văn mở hay không
+	OAStatus        string       `json:"oa_status"`                     // Trạng thái OA (gold, green, hybrid, bronze, closed)
+	OpenAccessURL   string       `json:"open_access_url"`               // URL bản mở trực tiếp từ OpenAlex
+	DocumentURL     string       `json:"document_url" gorm:"size:2048"` // Trang gốc nhà xuất bản / DOI
+	FileURL         string       `json:"file_url" gorm:"size:2048"`     // Đường dẫn file PDF hợp lệ (rỗng nếu không có)
+	HasPDF          bool         `json:"has_pdf"`                       // Cờ xác nhận có URL PDF thực sự
+	Projects        []ProjectTag `json:"projects,omitempty"`            // Các dự án của user đang lưu bài này
 }
 
 type WorkItem struct { // Mô tả một bài báo từ OpenAlex API
@@ -27,13 +76,24 @@ type WorkItem struct { // Mô tả một bài báo từ OpenAlex API
 	Authorships     []struct {
 		Author struct {
 			DisplayName string `json:"display_name"`
+			ORCID       string `json:"orcid"`
 		} `json:"author"`
+		Institutions []struct {
+			DisplayName string `json:"display_name"`
+		} `json:"institutions"`
+		RawAffiliationStrings []string `json:"raw_affiliation_strings"`
 	} `json:"authorships"`
-	PrimaryLocation struct { // Mô tả vị trí chính của bài báo
-		Source struct {
+	PrimaryLocation struct { // Mô tả vị trí xuất bản chính của bài báo
+		LandingPageURL string `json:"landing_page_url"`
+		PdfURL         string `json:"pdf_url"`
+		Source         struct {
 			DisplayName string `json:"display_name"`
 		} `json:"source"`
 	} `json:"primary_location"`
+	BestOALocation *struct { // Bản Open Access tối ưu nhất do OpenAlex xác thực
+		LandingPageURL string `json:"landing_page_url"`
+		PdfURL         string `json:"pdf_url"`
+	} `json:"best_oa_location"`
 	OpenAccess struct {
 		IsOA     bool   `json:"is_oa"`
 		OAStatus string `json:"oa_status"`

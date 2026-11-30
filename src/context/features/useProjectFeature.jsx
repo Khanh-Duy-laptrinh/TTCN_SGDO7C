@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { initialProjects } from "../../data/mockData";
 
 export const API_BASE = "http://localhost:8080";
 export const DEFAULT_CATEGORY = "Trí tuệ nhân tạo (AI)";
@@ -177,7 +176,7 @@ export const toProject = (data, options = {}) => {
 };
 
 export const useProjectFeature = (showToast) => {
-  const [projects, setProjects] = useState(initialProjects);
+  const [projects, setProjects] = useState([]);
 
   const fetchProjects = async ({ page = 1, limit = PROJECTS_PER_PAGE } = {}) => {
     try {
@@ -229,6 +228,7 @@ export const useProjectFeature = (showToast) => {
     // Xóa cache danh sách cũ để trang danh sách tải lại từ trang 1 và lưu sẵn project mới
     clearProjectListSession();
     saveSelectedProject(newProject);
+    window.dispatchEvent(new CustomEvent("openresearch:project-updated"));
     showToast(
       `Dự án "${newProject.name}" (${newProject.code}) đã được tạo thành công!`,
       "success",
@@ -257,6 +257,7 @@ export const useProjectFeature = (showToast) => {
       ),
     );
     syncProjectToSession(updatedProject);
+    window.dispatchEvent(new CustomEvent("openresearch:project-updated"));
     showToast(
       `Dự án "${updatedProject.name}" đã được cập nhật thành công!`,
       "success",

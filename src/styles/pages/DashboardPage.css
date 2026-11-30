@@ -499,6 +499,70 @@
   color: #64748b;
 }
 
+.dashboard-priority-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dashboard-priority-pill.priority-URGENT {
+  background: #fef2f2;
+  color: #dc2626;
+  border: 1px solid #fecaca;
+}
+
+.dashboard-priority-pill.priority-HIGH {
+  background: #fff7ed;
+  color: #ea580c;
+  border: 1px solid #fed7aa;
+}
+
+.dashboard-priority-pill.priority-MEDIUM {
+  background: #eff6ff;
+  color: #2563eb;
+  border: 1px solid #bfdbfe;
+}
+
+.dashboard-priority-pill.priority-LOW {
+  background: #f8fafc;
+  color: #64748b;
+  border: 1px solid #e2e8f0;
+}
+
+.dashboard-deadline-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dashboard-deadline-badge {
+  padding: 1px 6px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.dashboard-deadline-badge.deadline-OVERDUE {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fca5a5;
+}
+
+.dashboard-deadline-badge.deadline-DUE_TODAY {
+  background: #fff7ed;
+  color: #c2410c;
+  border: 1px solid #fdba74;
+}
+
+.dashboard-deadline-badge.deadline-DUE_SOON {
+  background: #fefce8;
+  color: #a16207;
+  border: 1px solid #fde047;
+}
+
 .dashboard-task-action {
   padding: 0.25rem 0.625rem;
   color: #334155;

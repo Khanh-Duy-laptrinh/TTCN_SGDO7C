@@ -7,11 +7,29 @@ const StatCard = ({
   iconColor = "#475569",
   iconBg = "#f1f5f9",
   valueColor = "#0f172a",
-  badge
+  badge,
+  onClick,
 }) => {
   const iconColorStyle = iconColor.startsWith("#") ? { color: iconColor } : undefined;
   const iconBgStyle = iconBg.startsWith("#") ? { backgroundColor: iconBg } : undefined;
-  return <div className="stat-card">
+  const isInteractive = typeof onClick === "function";
+
+  const handleKeyDown = (e) => {
+    if (!isInteractive) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onClick();
+    }
+  };
+
+  return (
+    <div
+      className={`stat-card ${isInteractive ? "stat-card-clickable" : ""}`}
+      onClick={isInteractive ? onClick : undefined}
+      onKeyDown={isInteractive ? handleKeyDown : undefined}
+      role={isInteractive ? "button" : undefined}
+      tabIndex={isInteractive ? 0 : undefined}
+    >
       <div className="stat-card-content">
         <div className="stat-card-heading">
           <span className="stat-card-title">{title}</span>
@@ -28,7 +46,8 @@ const StatCard = ({
       <div className="stat-card-icon" style={{ ...iconBgStyle, ...iconColorStyle }}>
         <span className="material-symbols-outlined stat-card-icon-symbol">{icon}</span>
       </div>
-    </div>;
+    </div>
+  );
 };
 export {
   StatCard

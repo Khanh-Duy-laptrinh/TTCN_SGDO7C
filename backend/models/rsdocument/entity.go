@@ -22,34 +22,34 @@ const (
 // - Lưu ý          : TemplateID và AddedBy dùng *uint vì DB cho phép NULL
 // --------------------------------------------------------------------------
 type Entity struct {
-	ID                uint   `json:"id" gorm:"primaryKey"`
+	ID                uint   `json:"id" gorm:"column:id;primaryKey"`
 	TemplateID        *uint  `json:"template_id" gorm:"column:template_id;index"`
 	AddedBy           *uint  `json:"added_by" gorm:"column:added_by;index"`
-	Source            string `json:"source" gorm:"size:100;index"` // Provider chính ví dụ : openalex, semantic_scholar, upload
-	OpenAlexID        string `json:"openalex_id" gorm:"size:255;index"`
-	SemanticScholarID string `json:"semantic_scholar_id" gorm:"size:255;index"`
-	ArxivID           string `json:"arxiv_id" gorm:"size:255;index"`
-	DOI               string `json:"doi" gorm:"size:255;index"` // mã định danh vĩnh viễn
+	Source            string `json:"source" gorm:"column:source;size:100;index"` // Provider chính ví dụ : openalex, semantic_scholar, upload
+	OpenAlexID        string `json:"openalex_id" gorm:"column:openalex_id;size:255;index"`
+	SemanticScholarID string `json:"semantic_scholar_id" gorm:"column:semantic_scholar_id;size:255;index"`
+	ArxivID           string `json:"arxiv_id" gorm:"column:arxiv_id;size:255;index"`
+	DOI               string `json:"doi" gorm:"column:doi;size:255;index"` // mã định danh vĩnh viễn
 
-	Title           string `json:"title" gorm:"size:500;not null"`
-	Authors         string `json:"authors" gorm:"type:json"`
-	Abstract        string `json:"abstract" gorm:"type:text"`
-	PublicationYear uint16 `json:"publication_year"`
-	Venue           string `json:"venue" gorm:"size:500"` // Tạp chí/hội nghị
-	CitationCount   uint64 `json:"citation_count"`        // Số lần trích dẫn
+	Title           string `json:"title" gorm:"column:title;size:500;not null"`
+	Authors         string `json:"authors" gorm:"column:authors;type:json"`
+	Abstract        string `json:"abstract" gorm:"column:abstract;type:text"`
+	PublicationYear uint16 `json:"publication_year" gorm:"column:publication_year"`
+	Venue           string `json:"venue" gorm:"column:venue;size:500"`        // Tạp chí/hội nghị
+	CitationCount   uint64 `json:"citation_count" gorm:"column:citation_count"` // Số lần trích dẫn
 
-	IsOpenAccess  bool   `json:"is_open_access"`                                 //Bài có toàn văn mở hay không
-	OAStatus      string `json:"oa_status" gorm:"column:oa_status;size:30"`      // Trạng thái OA (gold, green, hybrid, bronze, closed)
+	IsOpenAccess  bool   `json:"is_open_access" gorm:"column:is_open_access"` //Bài có toàn văn mở hay không
+	OAStatus      string `json:"oa_status" gorm:"column:oa_status;size:30"`      // Trạng thái OA (gold, green, hybrid, bronze, diamond, closed)
 	OpenAccessURL string `json:"open_access_url" gorm:"column:open_access_url;size:2048"`
-	DocumentURL   string `json:"document_url" gorm:"size:2048"` //Trang gốc
-	FileURL       string `json:"file_url" gorm:"size:2048"`     // Đường dẫn file pdf
-	FullText      string `json:"-" gorm:"type:longtext"`
+	DocumentURL   string `json:"document_url" gorm:"column:document_url;size:2048"` //Trang gốc
+	FileURL       string `json:"file_url" gorm:"column:file_url;size:2048"`         // Đường dẫn file pdf
+	FullText      string `json:"-" gorm:"column:full_text;type:longtext"`
 
-	ProcessingStatus  ProcessingStatus `json:"processing_status" gorm:"size:30;default:PENDING"` // trạng thái xử lý: PENDING, PROCESSING, COMPLETED, FAILED
-	ProcessingError   string           `json:"processing_error" gorm:"type:text"`                // Lỗi khi xử lý
-	CreatedAt         time.Time        `json:"created_at"`
-	UpdatedAt         time.Time        `json:"updated_at"`
-	MetadataUpdatedAt *time.Time       `json:"metadata_updated_at"`
+	ProcessingStatus  ProcessingStatus `json:"processing_status" gorm:"column:processing_status;size:30;default:PENDING"` // trạng thái xử lý: PENDING, PROCESSING, COMPLETED, FAILED
+	ProcessingError   string           `json:"processing_error" gorm:"column:processing_error;type:text"`                // Lỗi khi xử lý
+	CreatedAt         time.Time        `json:"created_at" gorm:"column:created_at"`
+	UpdatedAt         time.Time        `json:"updated_at" gorm:"column:updated_at"`
+	MetadataUpdatedAt *time.Time       `json:"metadata_updated_at" gorm:"column:metadata_updated_at"`
 }
 
 func (Entity) TableName() string {

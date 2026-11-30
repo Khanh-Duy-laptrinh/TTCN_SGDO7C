@@ -41,6 +41,7 @@ const ProjectListPage = () => {
   const {
     setProjectModalOpen,
     setManuscriptModalOpen,
+    updateProject,
     setAiContext,
     setAiSuggestions,
   } = useApp();
@@ -65,7 +66,13 @@ const ProjectListPage = () => {
     initialSession?.projects || [],
   );
   const [stats, setStats] = useState(
-    initialSession?.stats || { total: 0, active: 0, completed: 0 },
+    initialSession?.stats || {
+      total: 0,
+      active: 0,
+      onHold: 0,
+      completed: 0,
+      archived: 0,
+    },
   );
   const [filteredCount, setFilteredCount] = useState(
     initialSession?.filteredCount ?? (initialSession?.projects?.length || 0),
@@ -85,7 +92,7 @@ const ProjectListPage = () => {
       : null,
   );
 
-  useEffect(() => {
+  const loadCategories = useCallback(() => {
     fetch(`${API_BASE}/api/categories`)
       .then((res) => (res.ok ? res.json() : []))
       .then((data) => {
@@ -95,6 +102,10 @@ const ProjectListPage = () => {
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    loadCategories();
+  }, [loadCategories]);
 
   useEffect(() => {
     setAiContext("Danh sách Dự án nghiên cứu");
@@ -157,7 +168,9 @@ const ProjectListPage = () => {
               ? Number(data.total_count)
               : mappedList.length,
           active: Number(data.active_count) || 0,
+          onHold: Number(data.on_hold_count) || 0,
           completed: Number(data.completed_count) || 0,
+          archived: Number(data.archived_count) || 0,
         };
         const nextFilteredCount =
           data.filtered_count !== undefined
@@ -227,6 +240,31 @@ const ProjectListPage = () => {
     return () => controller.abort();
   }, [filterStatus, selectedCategory, searchTerm, currentPage, loadProjects]);
 
+  // Tự động đồng bộ lại danh sách lĩnh vực & dự án khi vừa tạo mới / sửa / khôi phục
+  useEffect(() => {
+    const handleProjectUpdated = () => {
+      loadCategories();
+      loadProjects();
+    };
+    window.addEventListener("openresearch:project-updated", handleProjectUpdated);
+    return () =>
+      window.removeEventListener(
+        "openresearch:project-updated",
+        handleProjectUpdated,
+      );
+  }, [loadCategories, loadProjects]);
+
+  const handleRestoreProject = async (proj) => {
+    if (!window.confirm(`Khôi phục dự án "${proj.name}" về trạng thái Đang tiến hành?`)) {
+      return;
+    }
+    try {
+      await updateProject(proj.id, { status: "ACTIVE" });
+    } catch {
+      // Lỗi đã được hiển thị toast trong updateProject
+    }
+  };
+
   const handleStatusChange = (nextStatus) => {
     setFilterStatus(nextStatus);
     setCurrentPage(1);
@@ -288,25 +326,39 @@ const ProjectListPage = () => {
   }
           <div className="project-status-tabs">
             <button
-    type="button"
-    onClick={() => handleStatusChange("ALL")}
-    className={`project-status-tab ${filterStatus === "ALL" ? "active" : ""}`}
-  >
+              type="button"
+              onClick={() => handleStatusChange("ALL")}
+              className={`project-status-tab ${filterStatus === "ALL" ? "active" : ""}`}
+            >
               Tất cả ({stats.total})
             </button>
             <button
-    type="button"
-    onClick={() => handleStatusChange("ACTIVE")}
-    className={`project-status-tab ${filterStatus === "ACTIVE" ? "active" : ""}`}
-  >
+              type="button"
+              onClick={() => handleStatusChange("ACTIVE")}
+              className={`project-status-tab ${filterStatus === "ACTIVE" ? "active" : ""}`}
+            >
               Đang tiến hành ({stats.active})
             </button>
             <button
-    type="button"
-    onClick={() => handleStatusChange("COMPLETED")}
-    className={`project-status-tab ${filterStatus === "COMPLETED" ? "active" : ""}`}
-  >
+              type="button"
+              onClick={() => handleStatusChange("ON_HOLD")}
+              className={`project-status-tab ${filterStatus === "ON_HOLD" ? "active" : ""}`}
+            >
+              Tạm dừng ({stats.onHold || 0})
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStatusChange("COMPLETED")}
+              className={`project-status-tab ${filterStatus === "COMPLETED" ? "active" : ""}`}
+            >
               Hoàn thành ({stats.completed})
+            </button>
+            <button
+              type="button"
+              onClick={() => handleStatusChange("ARCHIVED")}
+              className={`project-status-tab ${filterStatus === "ARCHIVED" ? "active" : ""}`}
+            >
+              Lưu trữ ({stats.archived || 0})
             </button>
           </div>
 
@@ -389,19 +441,28 @@ const ProjectListPage = () => {
             {projectsList.map((project) => <div key={project.id} className="project-card">
                 <div className="project-card-content">
                   <div className="project-card-header">
-                    <span className="project-code-badge">
-                      {project.code}
-                    </span>
+                    <div className="project-card-header-left">
+                      <span className="project-code-badge">
+                        {project.code}
+                      </span>
+                      <span
+                        className={`project-role-pill ${project.isOwner ? "is-owner" : "is-member"}`}
+                      >
+                        {project.isOwner ? "Chủ nhiệm" : "Thành viên"}
+                      </span>
+                    </div>
                     <Badge
-      variant={
-        project.status === "COMPLETED"
-          ? "success"
-          : project.status === "ON_HOLD"
-            ? "warning"
-            : "processing"
-      }
-      size="sm"
-    >
+                      variant={
+                        project.status === "COMPLETED"
+                          ? "success"
+                          : project.status === "ON_HOLD"
+                            ? "warning"
+                            : project.status === "ARCHIVED"
+                              ? "neutral"
+                              : "processing"
+                      }
+                      size="sm"
+                    >
                       {project.statusLabel}
                     </Badge>
                   </div>
@@ -444,36 +505,82 @@ const ProjectListPage = () => {
       /* Stats & Actions */
     }
                   <div className="project-stats-row">
-                    <span className="project-stat-item">
-                      <span className="material-symbols-outlined" style={{ fontSize: "15px", color: "#5138D6" }}>
+                    <span className="project-stat-item" title="Thành viên tham gia">
+                      <span
+                        className="material-symbols-outlined"
+                        style={{ fontSize: "15px", color: "#0284c7" }}
+                      >
+                        group
+                      </span>
+                      {project.membersCount}
+                    </span>
+                    <span className="project-stat-item" title="Tài liệu tham khảo">
+                      <span
+                        className="material-symbols-outlined"
+                        style={{ fontSize: "15px", color: "#5138D6" }}
+                      >
                         menu_book
                       </span>
                       {project.referencesCount} tài liệu
                     </span>
-                    <span className="project-stat-item">
-                      <span className="material-symbols-outlined" style={{ fontSize: "15px", color: "#6366f1" }}>
+                    <span className="project-stat-item" title="Bản thảo">
+                      <span
+                        className="material-symbols-outlined"
+                        style={{ fontSize: "15px", color: "#6366f1" }}
+                      >
                         edit_note
                       </span>
-                      {project.manuscriptsCount} bản thảo
+                      {project.manuscriptsCount}
+                    </span>
+                    <span className="project-stat-item" title="Công việc hoàn thành">
+                      <span
+                        className="material-symbols-outlined"
+                        style={{ fontSize: "15px", color: "#059669" }}
+                      >
+                        task_alt
+                      </span>
+                      {project.completedTasks}/{project.totalTasks}
                     </span>
                   </div>
 
                   <div className="project-actions-row">
                     <button
-      type="button"
-      onClick={() => handleSelectProject(project)}
-      className="project-btn-view"
-    >
+                      type="button"
+                      onClick={() => handleSelectProject(project)}
+                      className="project-btn-view"
+                    >
                       Xem chi tiết
                     </button>
-                    <button
-      type="button"
-      onClick={() => setManuscriptModalOpen(true)}
-      className="project-btn-manuscript"
-      title="Tạo bản thảo mới cho dự án này"
-    >
-                      <span className="material-symbols-outlined" style={{ fontSize: "18px" }}>draw</span>
-                    </button>
+                    {project.status === "ARCHIVED" && project.isOwner ? (
+                      <button
+                        type="button"
+                        onClick={() => handleRestoreProject(project)}
+                        className="project-btn-restore"
+                        title="Khôi phục dự án về Đang tiến hành"
+                      >
+                        <span
+                          className="material-symbols-outlined"
+                          style={{ fontSize: "16px" }}
+                        >
+                          restore_from_trash
+                        </span>
+                        <span>Khôi phục</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setManuscriptModalOpen(true)}
+                        className="project-btn-manuscript"
+                        title="Tạo bản thảo mới cho dự án này"
+                      >
+                        <span
+                          className="material-symbols-outlined"
+                          style={{ fontSize: "18px" }}
+                        >
+                          draw
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>)}

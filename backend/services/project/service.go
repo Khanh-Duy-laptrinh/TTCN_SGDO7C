@@ -28,8 +28,9 @@ var (
 	ErrCannotRemoveOwner  = errors.New("không thể xóa chủ nhiệm đề tài khỏi dự án")
 	ErrTargetUserInactive = errors.New("không thể thêm tài khoản đang bị khóa hoặc vô hiệu hóa vào dự án")
 	ErrCannotAddAdmin     = errors.New("không thể thêm tài khoản quản trị viên vào dự án nghiên cứu")
-	ErrInvalidCategory    = errors.New("lĩnh vực nghiên cứu không tồn tại")
-	ErrNewOwnerNotFound   = errors.New("không tìm thấy tài khoản chủ nhiệm mới trong hệ thống")
+	ErrInvalidCategory     = errors.New("lĩnh vực nghiên cứu không tồn tại")
+	ErrInvalidCategoryName = errors.New("tên lĩnh vực nghiên cứu phải có từ 2 đến 120 ký tự")
+	ErrNewOwnerNotFound    = errors.New("không tìm thấy tài khoản chủ nhiệm mới trong hệ thống")
 	ErrNewOwnerInactive   = errors.New("không thể chuyển quyền chủ nhiệm cho tài khoản đang bị khóa hoặc vô hiệu hóa")
 	ErrNewOwnerAdmin      = errors.New("không thể chuyển quyền chủ nhiệm dự án cho tài khoản quản trị viên")
 )
@@ -78,9 +79,11 @@ func (s *service) CreateProject(ctx context.Context, userID uint, req projectmod
 	}
 
 	if categoryID == 0 {
-		catName := strings.TrimSpace(req.Category)
+		catName := strings.Join(strings.Fields(strings.TrimSpace(req.Category)), " ")
 		if catName == "" {
 			catName = "Trí tuệ nhân tạo (AI)"
+		} else if runeLen := len([]rune(catName)); runeLen < 2 || runeLen > 120 {
+			return nil, ErrInvalidCategoryName
 		}
 		cat, err := s.catRepo.FindOrCreateByName(ctx, catName)
 		if err != nil {
@@ -182,7 +185,7 @@ func (s *service) GetProjects(ctx context.Context, userID uint, status string, c
 		return nil, err
 	}
 
-	total, active, completed, err := s.projectRepo.CountStatsByUserID(ctx, userID)
+	total, active, onHold, completed, archived, err := s.projectRepo.CountStatusBreakdownByUserID(ctx, userID)
 	if err != nil {
 		total = int64(len(projects))
 	}
@@ -191,7 +194,9 @@ func (s *service) GetProjects(ctx context.Context, userID uint, status string, c
 		Projects:       projects,
 		TotalCount:     total,
 		ActiveCount:    active,
+		OnHoldCount:    onHold,
 		CompletedCount: completed,
+		ArchivedCount:  archived,
 		FilteredCount:  filteredCount,
 		Page:           page,
 		Limit:          limit,
@@ -288,7 +293,11 @@ func (s *service) UpdateProject(ctx context.Context, userID uint, projectID uint
 		}
 		updates["category_id"] = req.CategoryID
 	} else if strings.TrimSpace(req.Category) != "" {
-		cat, err := s.catRepo.FindOrCreateByName(ctx, strings.TrimSpace(req.Category))
+		catName := strings.Join(strings.Fields(strings.TrimSpace(req.Category)), " ")
+		if runeLen := len([]rune(catName)); runeLen < 2 || runeLen > 120 {
+			return nil, ErrInvalidCategoryName
+		}
+		cat, err := s.catRepo.FindOrCreateByName(ctx, catName)
 		if err != nil {
 			return nil, err
 		}

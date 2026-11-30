@@ -70,7 +70,8 @@ func (ctrl *Controller) CreateProject(c *gin.Context) {
 
 	res, err := ctrl.service.CreateProject(c.Request.Context(), userID, req)
 	if err != nil {
-		if errors.Is(err, projectservice.ErrInvalidInput) {
+		if errors.Is(err, projectservice.ErrInvalidInput) ||
+			errors.Is(err, projectservice.ErrInvalidCategoryName) {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"message": err.Error(),
 			})
@@ -207,6 +208,7 @@ func (ctrl *Controller) UpdateProject(c *gin.Context) {
 		}
 		if errors.Is(err, projectservice.ErrInvalidInput) ||
 			errors.Is(err, projectservice.ErrInvalidCategory) ||
+			errors.Is(err, projectservice.ErrInvalidCategoryName) ||
 			errors.Is(err, projectservice.ErrMemberNotFound) ||
 			errors.Is(err, projectservice.ErrNewOwnerNotFound) ||
 			errors.Is(err, projectservice.ErrNewOwnerInactive) ||

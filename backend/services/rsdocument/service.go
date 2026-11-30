@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	rsd "openresearch-backend/models/rsdocument"
 	projectrepo "openresearch-backend/repo/project"
 	repo "openresearch-backend/repo/rsdocument"
@@ -15,10 +16,12 @@ import (
 var (
 	ErrUnauthorizedProject = errors.New("bạn không có quyền truy cập hoặc chỉnh sửa tài liệu tham khảo của dự án này")
 	ErrProjectNotFound     = errors.New("không tìm thấy dự án nghiên cứu")
+	ErrDocumentNotFound    = errors.New("không tìm thấy tài liệu khoa học trong hệ thống")
 )
 
 type Service interface {
-	SearchDocuments(ctx context.Context, filter rsd.DocumentFilter) ([]rsd.EntitySearchResult, int64, error)
+	SearchDocuments(ctx context.Context, userID uint, filter rsd.DocumentFilter) (*rsd.SearchDocumentsResponse, error)
+	GetDocumentDetail(ctx context.Context, userID uint, docID uint) (*rsd.EntitySearchResult, error)
 	SaveReferenceToProject(ctx context.Context, userID uint, req rsd.SaveReferenceRequest) (*rsd.ReferenceDocumentResponse, bool, error)
 	GetProjectReferences(ctx context.Context, userID uint, projectID uint) ([]rsd.ReferenceDocumentResponse, error)
 	RemoveReferenceFromProject(ctx context.Context, userID uint, projectID uint, docID uint) error
@@ -38,32 +41,105 @@ func (s *service) FetchFromOpenAlex(ctx context.Context, filter rsd.DocumentFilt
 	return s.external.FetchFromOpenAlex(ctx, filter)
 }
 
+// resolveAccessiblePDFUrl trích xuất duy nhất đường dẫn file PDF hợp lệ từ bản ghi OpenAlex,
+// tuyệt đối không lấy trang landing page hay link DOI trần làm nút PDF.
+func resolveAccessiblePDFUrl(work rsd.WorkItem) string {
+	if work.BestOALocation != nil {
+		if pdf := rsd.SanitizePDFURL(work.BestOALocation.PdfURL); pdf != "" {
+			return pdf
+		}
+	}
+	if pdf := rsd.SanitizePDFURL(work.PrimaryLocation.PdfURL); pdf != "" {
+		return pdf
+	}
+	if work.OpenAccess.IsOA && rsd.IsDirectPDFHint(work.OpenAccess.OaURL) {
+		return rsd.SanitizePDFURL(work.OpenAccess.OaURL)
+	}
+	return ""
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Chuyển đổi kết quả OpenAlex sang cấu trúc EntitySearchResult thống nhất
+// - Cách hoạt động :
+//   1. Trích xuất tác giả kèm đơn vị công tác (institutions) & ORCID thành mảng JSON.
+//   2. Phục hồi toàn văn tóm tắt qua RebuildAbstract(work.AbstractIndex).
+//   3. Tách bạch FileURL (chỉ PDF thực sự) và DocumentURL (landing_page / DOI / OpenAlex).
+// - Lưu ý          : Đặt InSystem = false để phân biệt với bản ghi đã lưu trong MySQL
+// --------------------------------------------------------------------------
 func convertOpenAlexResults(works []rsd.WorkItem) []rsd.EntitySearchResult {
 	results := make([]rsd.EntitySearchResult, 0, len(works))
 	for _, work := range works {
-		authorNames := make([]string, 0, len(work.Authorships))
+		authorsList := make([]rsd.WorkAuthorInfo, 0, len(work.Authorships))
 		for _, authorship := range work.Authorships {
 			name := strings.TrimSpace(authorship.Author.DisplayName)
-			if name != "" {
-				authorNames = append(authorNames, name)
+			if name == "" {
+				continue
 			}
+			affil := ""
+			if len(authorship.Institutions) > 0 {
+				affil = strings.TrimSpace(authorship.Institutions[0].DisplayName)
+			} else if len(authorship.RawAffiliationStrings) > 0 {
+				affil = strings.TrimSpace(authorship.RawAffiliationStrings[0])
+			}
+			authorsList = append(authorsList, rsd.WorkAuthorInfo{
+				Name:        name,
+				Affiliation: affil,
+				ORCID:       strings.TrimSpace(authorship.Author.ORCID),
+			})
 		}
+
+		authorsBytes, err := json.Marshal(authorsList)
+		authorsJSON := "[]"
+		if err == nil {
+			authorsJSON = string(authorsBytes)
+		}
+
+		cleanDOI := normalizeKey(work.DOI)
+		fileURL := resolveAccessiblePDFUrl(work)
+
+		docURL := strings.TrimSpace(work.PrimaryLocation.LandingPageURL)
+		if docURL == "" && cleanDOI != "" {
+			docURL = "https://doi.org/" + cleanDOI
+		}
+		if docURL == "" {
+			docURL = strings.TrimSpace(work.ID)
+		}
+
+		oaURL := strings.TrimSpace(work.OpenAccess.OaURL)
+		if oaURL == "" && work.BestOALocation != nil {
+			oaURL = strings.TrimSpace(work.BestOALocation.LandingPageURL)
+		}
+
+		pubYear := uint16(0)
+		if work.PublicationYear > 0 {
+			pubYear = uint16(work.PublicationYear)
+		}
+		citeCount := uint64(0)
+		if work.CitedByCount > 0 {
+			citeCount = uint64(work.CitedByCount)
+		}
+
 		results = append(results, rsd.EntitySearchResult{
+			ID:              0,
+			Source:          "openalex",
+			InSystem:        false,
+			OpenAlexID:      strings.TrimSpace(work.ID),
 			Title:           strings.TrimSpace(work.Title),
-			Authors:         strings.Join(authorNames, ","),
-			PublicationYear: uint16(work.PublicationYear),
+			Authors:         authorsJSON,
+			Abstract:        strings.TrimSpace(rsd.RebuildAbstract(work.AbstractIndex)),
+			PublicationYear: pubYear,
 			Venue:           strings.TrimSpace(work.PrimaryLocation.Source.DisplayName),
-			DOI:             normalizeKey(work.DOI),
-			CitationCount:   uint64(work.CitedByCount),
+			DOI:             cleanDOI,
+			CitationCount:   citeCount,
 			IsOpenAccess:    work.OpenAccess.IsOA,
-			OAStatus:        strings.TrimSpace(work.OpenAccess.OAStatus),
-			OpenAccessURL:   strings.TrimSpace(work.OpenAccess.OaURL),
-			DocumentURL:     work.DOI,
-			FileURL:         work.OpenAccess.OaURL,
+			OAStatus:        strings.ToLower(strings.TrimSpace(work.OpenAccess.OAStatus)),
+			OpenAccessURL:   oaURL,
+			DocumentURL:     docURL,
+			FileURL:         fileURL,
+			HasPDF:          fileURL != "",
 		})
 	}
 	return results
-
 }
 
 /*
@@ -73,16 +149,7 @@ func convertOpenAlexResults(works []rsd.WorkItem) []rsd.EntitySearchResult {
 */
 
 func normalizeKey(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	value = strings.TrimPrefix(
-		value,
-		"https://doi.org/",
-	)
-	value = strings.TrimPrefix(
-		value,
-		"http://doi.org/",
-	)
-	return strings.TrimSpace(value)
+	return rsd.NormalizeDOI(value)
 }
 
 /*
@@ -96,48 +163,356 @@ func normalizeTitle(value string) string {
 	return value
 }
 
+// extractAuthorNamesOnly chỉ trích xuất danh sách tên tác giả (không gồm affiliation)
+// nhằm tránh lọc nhầm tên tác giả vào tên phòng thí nghiệm/trường đại học
+func extractAuthorNamesOnly(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var listObj []rsd.WorkAuthorInfo
+		if err := json.Unmarshal([]byte(trimmed), &listObj); err == nil && len(listObj) > 0 {
+			names := make([]string, 0, len(listObj))
+			for _, a := range listObj {
+				if clean := strings.Join(strings.Fields(a.Name), " "); clean != "" {
+					names = append(names, clean)
+				}
+			}
+			if len(names) > 0 {
+				return strings.Join(names, " | ")
+			}
+		}
+		var listStr []string
+		if err := json.Unmarshal([]byte(trimmed), &listStr); err == nil && len(listStr) > 0 {
+			return strings.Join(listStr, " | ")
+		}
+	}
+	return trimmed
+}
+
+// extractSearchableAuthors chuyển JSON hoặc chuỗi tác giả thành văn bản phẳng để đối chiếu tìm kiếm "all"
+func extractSearchableAuthors(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var listObj []rsd.WorkAuthorInfo
+		if err := json.Unmarshal([]byte(trimmed), &listObj); err == nil && len(listObj) > 0 {
+			parts := make([]string, 0, len(listObj)*2)
+			for _, a := range listObj {
+				if a.Name != "" {
+					parts = append(parts, a.Name)
+				}
+				if a.Affiliation != "" {
+					parts = append(parts, a.Affiliation)
+				}
+			}
+			if len(parts) > 0 {
+				return strings.Join(parts, " ")
+			}
+		}
+		var listStr []string
+		if err := json.Unmarshal([]byte(trimmed), &listStr); err == nil && len(listStr) > 0 {
+			return strings.Join(listStr, " ")
+		}
+	}
+	return trimmed
+}
+
+func containsAllTokens(haystackLower string, phrases []string, words []string) bool {
+	for _, p := range phrases {
+		if !strings.Contains(haystackLower, p) {
+			return false
+		}
+	}
+	for _, w := range words {
+		if !strings.Contains(haystackLower, w) {
+			return false
+		}
+	}
+	return true
+}
+
+func matchRule(doc rsd.EntitySearchResult, rule rsd.QueryRule) bool {
+	phrases, words := rsd.ExtractSearchTokens(rule.Value)
+	if len(phrases) == 0 && len(words) == 0 {
+		return true
+	}
+
+	field := strings.ToLower(strings.TrimSpace(rule.Field))
+	titleLower := strings.ToLower(doc.Title)
+	authorNamesLower := strings.ToLower(extractAuthorNamesOnly(doc.Authors))
+	authorsLower := strings.ToLower(extractSearchableAuthors(doc.Authors))
+	abstractLower := strings.ToLower(doc.Abstract)
+	venueLower := strings.ToLower(doc.Venue)
+	doiLower := strings.ToLower(doc.DOI)
+
+	switch field {
+	case "title":
+		return containsAllTokens(titleLower, phrases, words)
+	case "author":
+		return containsAllTokens(authorNamesLower, phrases, words)
+	case "abstract":
+		return containsAllTokens(abstractLower, phrases, words)
+	case "venue":
+		return containsAllTokens(venueLower, phrases, words)
+	case "doi":
+		if cleanDOI := normalizeKey(rule.Value); cleanDOI != "" {
+			return strings.Contains(doiLower, cleanDOI)
+		}
+		return containsAllTokens(doiLower, phrases, words)
+	default: // "all"
+		combined := strings.Join([]string{titleLower, authorsLower, abstractLower, venueLower, doiLower}, " ")
+		return containsAllTokens(combined, phrases, words)
+	}
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Hậu kiểm tổ hợp toán tử logic AND / OR / NOT trên tập kết quả
+// - Cách hoạt động : Duyệt tuần tự mảng QueryRule theo thứ tự từ trái sang phải,
+//                    đối chiếu chuẩn xác từng trường nhằm bù đắp giới hạn của API ngoài
+// - Lưu ý          : Không có
+// --------------------------------------------------------------------------
+func matchesBooleanRules(doc rsd.EntitySearchResult, rules []rsd.QueryRule) bool {
+	if len(rules) == 0 {
+		return true
+	}
+	matched := true
+	hasInitialized := false
+	for _, rule := range rules {
+		if strings.TrimSpace(rule.Value) == "" {
+			continue
+		}
+		res := matchRule(doc, rule)
+		op := strings.ToUpper(strings.TrimSpace(rule.Operator))
+		if !hasInitialized {
+			if op == "NOT" {
+				matched = !res
+			} else {
+				matched = res
+			}
+			hasInitialized = true
+			continue
+		}
+		switch op {
+		case "OR":
+			matched = matched || res
+		case "NOT":
+			matched = matched && !res
+		default:
+			matched = matched && res
+		}
+	}
+	return matched
+}
+
+func matchesRefineFilters(doc rsd.EntitySearchResult, filter rsd.DocumentFilter) bool {
+	if cleanDOI := normalizeKey(filter.DOI); cleanDOI != "" {
+		if !strings.Contains(strings.ToLower(doc.DOI), cleanDOI) {
+			return false
+		}
+	}
+	if filter.YearFrom > 0 && (doc.PublicationYear == 0 || doc.PublicationYear < filter.YearFrom) {
+		return false
+	}
+	if filter.YearTo > 0 && (doc.PublicationYear == 0 || doc.PublicationYear > filter.YearTo) {
+		return false
+	}
+	if filter.MinCitations > 0 && doc.CitationCount < filter.MinCitations {
+		return false
+	}
+	if filter.IsOpenAccess != nil && doc.IsOpenAccess != *filter.IsOpenAccess {
+		return false
+	}
+	if cleanOA := strings.ToLower(strings.TrimSpace(filter.OAStatus)); cleanOA != "" {
+		if strings.ToLower(strings.TrimSpace(doc.OAStatus)) != cleanOA {
+			return false
+		}
+	}
+	if filter.HasPDF != nil && *filter.HasPDF && !doc.HasPDF {
+		return false
+	}
+	if strings.TrimSpace(filter.AuthorName) != "" {
+		cleanAuthor := strings.ToLower(strings.Join(strings.Fields(filter.AuthorName), " "))
+		if !strings.Contains(strings.ToLower(extractAuthorNamesOnly(doc.Authors)), cleanAuthor) {
+			return false
+		}
+	}
+	if strings.TrimSpace(filter.Venue) != "" {
+		if !strings.Contains(strings.ToLower(doc.Venue), strings.ToLower(strings.TrimSpace(filter.Venue))) {
+			return false
+		}
+	}
+	return true
+}
+
+func parseQueryRules(rulesJSON string, fallbackKeyword string) []rsd.QueryRule {
+	parsed := make([]rsd.QueryRule, 0, 6)
+	raw := strings.TrimSpace(rulesJSON)
+	if raw != "" {
+		var incoming []rsd.QueryRule
+		if err := json.Unmarshal([]byte(raw), &incoming); err == nil {
+			for _, item := range incoming {
+				val := strings.TrimSpace(item.Value)
+				if val == "" {
+					continue
+				}
+				op := strings.ToUpper(strings.TrimSpace(item.Operator))
+				if op != "OR" && op != "NOT" {
+					op = "AND"
+				}
+				field := strings.ToLower(strings.TrimSpace(item.Field))
+				switch field {
+				case "title", "author", "abstract", "venue", "doi":
+				default:
+					field = "all"
+				}
+				parsed = append(parsed, rsd.QueryRule{
+					Operator: op,
+					Field:    field,
+					Value:    val,
+				})
+				if len(parsed) >= 8 {
+					break
+				}
+			}
+		}
+	}
+	if len(parsed) == 0 && strings.TrimSpace(fallbackKeyword) != "" {
+		parsed = append(parsed, rsd.QueryRule{
+			Operator: "AND",
+			Field:    "all",
+			Value:    strings.TrimSpace(fallbackKeyword),
+		})
+	}
+	return parsed
+}
+
 /*
-	hàm merge 2 luồng data từ cơ sở dữ liệu và từ openalex, loại bỏ các bản ghi trùng lặp dựa trên DOI và title.
+	hàm merge 2 luồng data từ cơ sở dữ liệu và từ openalex, loại bỏ các bản ghi trùng lặp dựa trên DOI và title,
+	đồng thời bổ sung Abstract / CitationCount / FileURL còn khuyết ở bản DB từ dữ liệu mới nhất của OpenAlex.
 */
+
+func buildDocDedupeKey(doc rsd.EntitySearchResult) string {
+	key := normalizeKey(doc.DOI)
+	if key != "" {
+		return key
+	}
+	return "title:" + normalizeTitle(doc.Title)
+}
 
 func mergeDocuments(
 	dbDocuments []rsd.EntitySearchResult,
 	externalDocuments []rsd.EntitySearchResult,
 ) []rsd.EntitySearchResult {
-	seen := make(map[string]struct{})
+	extByKey := make(map[string]rsd.EntitySearchResult, len(externalDocuments))
+	for _, ext := range externalDocuments {
+		k := buildDocDedupeKey(ext)
+		if k != "title:" {
+			extByKey[k] = ext
+		}
+	}
 
+	seen := make(map[string]struct{})
 	results := make([]rsd.EntitySearchResult, 0, len(dbDocuments)+len(externalDocuments))
 
-	allDocuments := make([]rsd.EntitySearchResult, 0, len(dbDocuments)+len(externalDocuments))
-
-	allDocuments = append(allDocuments, dbDocuments...)
-	allDocuments = append(allDocuments, externalDocuments...)
-
-	for _, doc := range allDocuments {
-		key := normalizeKey(doc.DOI)
-		if key == "" {
-			key = "title:" + normalizeTitle(doc.Title)
+	// Ưu tiên bản ghi đã có trong MySQL (giữ ID nội bộ, InSystem = true, Projects)
+	for _, dbDoc := range dbDocuments {
+		k := buildDocDedupeKey(dbDoc)
+		if k != "title:" {
+			if _, exists := seen[k]; exists {
+				continue
+			}
+			seen[k] = struct{}{}
+			if ext, ok := extByKey[k]; ok {
+				if dbDoc.Abstract == "" && ext.Abstract != "" {
+					dbDoc.Abstract = ext.Abstract
+				}
+				if dbDoc.CitationCount == 0 && ext.CitationCount > 0 {
+					dbDoc.CitationCount = ext.CitationCount
+				}
+				if dbDoc.OAStatus == "" && ext.OAStatus != "" {
+					dbDoc.OAStatus = ext.OAStatus
+				}
+				if dbDoc.FileURL == "" && ext.HasPDF {
+					dbDoc.FileURL = ext.FileURL
+					dbDoc.HasPDF = true
+				}
+			}
 		}
-		if _, exists := seen[key]; exists {
-			continue
+		results = append(results, dbDoc)
+	}
+
+	for _, extDoc := range externalDocuments {
+		k := buildDocDedupeKey(extDoc)
+		if k != "title:" {
+			if _, exists := seen[k]; exists {
+				continue
+			}
+			seen[k] = struct{}{}
 		}
-		seen[key] = struct{}{}
-		results = append(results, doc)
+		results = append(results, extDoc)
 	}
 
 	return results
+}
+
+func buildFacets(documents []rsd.EntitySearchResult) rsd.SearchFacets {
+	venueCounts := make(map[string]int)
+	oaCounts := make(map[string]int)
+
+	for _, doc := range documents {
+		if v := strings.TrimSpace(doc.Venue); v != "" {
+			venueCounts[v]++
+		}
+		if oa := strings.ToLower(strings.TrimSpace(doc.OAStatus)); oa != "" {
+			oaCounts[oa]++
+		}
+	}
+
+	venues := make([]rsd.FacetOption, 0, len(venueCounts))
+	for v, count := range venueCounts {
+		venues = append(venues, rsd.FacetOption{Value: v, Count: count})
+	}
+	sort.Slice(venues, func(i, j int) bool {
+		if venues[i].Count != venues[j].Count {
+			return venues[i].Count > venues[j].Count
+		}
+		return venues[i].Value < venues[j].Value
+	})
+	if len(venues) > 8 {
+		venues = venues[:8]
+	}
+
+	oastatuses := make([]rsd.FacetOption, 0, len(oaCounts))
+	for oa, count := range oaCounts {
+		oastatuses = append(oastatuses, rsd.FacetOption{Value: oa, Count: count})
+	}
+	sort.Slice(oastatuses, func(i, j int) bool {
+		if oastatuses[i].Count != oastatuses[j].Count {
+			return oastatuses[i].Count > oastatuses[j].Count
+		}
+		return oastatuses[i].Value < oastatuses[j].Value
+	})
+
+	return rsd.SearchFacets{
+		Venues:     venues,
+		OAStatuses: oastatuses,
+	}
 }
 
 func paginate(
 	documents []rsd.EntitySearchResult,
 	page int,
 	pageSize int,
-) ([]rsd.EntitySearchResult, int64) {
+) ([]rsd.EntitySearchResult, int64, int, int) {
 	if page <= 0 {
 		page = 1
 	}
 	if pageSize <= 0 {
-		pageSize = 10
+		pageSize = 20
 	}
 	if pageSize > 100 {
 		pageSize = 100
@@ -147,7 +522,7 @@ func paginate(
 
 	start := (page - 1) * pageSize
 	if start >= len(documents) {
-		return []rsd.EntitySearchResult{}, total
+		return []rsd.EntitySearchResult{}, total, page, pageSize
 	}
 
 	end := start + pageSize
@@ -155,10 +530,31 @@ func paginate(
 		end = len(documents)
 	}
 
-	return documents[start:end], total
+	return documents[start:end], total, page, pageSize
 }
 
-func (s *service) SearchDocuments(ctx context.Context, filter rsd.DocumentFilter) ([]rsd.EntitySearchResult, int64, error) {
+func (s *service) SearchDocuments(ctx context.Context, userID uint, filter rsd.DocumentFilter) (*rsd.SearchDocumentsResponse, error) {
+	scope := strings.ToLower(strings.TrimSpace(filter.Scope))
+	switch scope {
+	case "system", "project":
+	default:
+		scope = "all"
+	}
+	filter.Scope = scope
+
+	// Kiểm tra quyền truy cập dự án nếu lọc riêng 1 dự án cụ thể ở tab project
+	if scope == "project" && filter.ProjectID > 0 {
+		isMember, err := s.projectRepo.CheckUserMembership(ctx, filter.ProjectID, userID)
+		if err != nil {
+			return nil, err
+		}
+		if !isMember {
+			return nil, ErrUnauthorizedProject
+		}
+	}
+
+	filter.Rules = parseQueryRules(filter.RulesJSON, filter.Keyword)
+
 	type dbSearchResult struct {
 		documents []rsd.EntitySearchResult
 		err       error
@@ -169,47 +565,148 @@ func (s *service) SearchDocuments(ctx context.Context, filter rsd.DocumentFilter
 	}
 
 	dbResultCh := make(chan dbSearchResult, 1)
-	externalResultCh := make(chan externalSearchResult, 1)
-
 	go func() {
-		documents, err := s.repo.FindByKey(ctx, filter)
+		documents, err := s.repo.FindByKey(ctx, userID, filter)
 		dbResultCh <- dbSearchResult{
 			documents: documents,
 			err:       err,
 		}
 	}()
 
-	go func() {
-		response, err := s.external.FetchFromOpenAlex(ctx, filter)
-		externalResultCh <- externalSearchResult{
-			response: response,
-			err:      err,
-		}
-	}()
+	var externalResult externalSearchResult
+	if scope == "all" {
+		externalResultCh := make(chan externalSearchResult, 1)
+		go func() {
+			response, err := s.external.FetchFromOpenAlex(ctx, filter)
+			externalResultCh <- externalSearchResult{
+				response: response,
+				err:      err,
+			}
+		}()
+		externalResult = <-externalResultCh
+	}
 
 	dbResult := <-dbResultCh
-	externalResult := <-externalResultCh
-
 	if dbResult.err != nil {
-		return nil, 0, dbResult.err
+		return nil, dbResult.err
 	}
 
-	externalDocuments := []rsd.EntitySearchResult{}
-	if externalResult.err == nil && externalResult.response != nil {
-		externalDocuments = convertOpenAlexResults(externalResult.response.Results)
+	// Áp dụng HasPDF & Refine filter sau khi đã sanitize URL trên dữ liệu DB
+	filteredDB := make([]rsd.EntitySearchResult, 0, len(dbResult.documents))
+	for _, doc := range dbResult.documents {
+		if filter.HasPDF != nil && *filter.HasPDF && !doc.HasPDF {
+			continue
+		}
+		filteredDB = append(filteredDB, doc)
 	}
-	mergedDocuments := mergeDocuments(
-		dbResult.documents,
-		externalDocuments,
-	)
+
+	// Gắn thẻ các dự án của user cho các tài liệu đã có trong hệ thống
+	dbDocIDs := make([]uint, 0, len(filteredDB))
+	for _, doc := range filteredDB {
+		if doc.ID > 0 {
+			dbDocIDs = append(dbDocIDs, doc.ID)
+		}
+	}
+	if len(dbDocIDs) > 0 {
+		tagMap, err := s.repo.GetUserProjectTagsForDocuments(ctx, userID, dbDocIDs)
+		if err == nil {
+			for i := range filteredDB {
+				if tags, ok := tagMap[filteredDB[i].ID]; ok {
+					filteredDB[i].Projects = tags
+				}
+			}
+		}
+	}
+
+	externalWarning := ""
+	externalDocuments := []rsd.EntitySearchResult{}
+	if scope == "all" {
+		if externalResult.err != nil {
+			log.Printf("[SearchDocuments] Lỗi truy vấn OpenAlex: %v", externalResult.err)
+			externalWarning = "Không thể truy vấn đầy đủ nguồn OpenAlex tại thời điểm này; đang hiển thị kết quả trong hệ thống."
+		} else if externalResult.response != nil {
+			rawExternal := convertOpenAlexResults(externalResult.response.Results)
+			for _, doc := range rawExternal {
+				if matchesBooleanRules(doc, filter.Rules) && matchesRefineFilters(doc, filter) {
+					externalDocuments = append(externalDocuments, doc)
+				}
+			}
+		}
+	}
+
+	mergedDocuments := mergeDocuments(filteredDB, externalDocuments)
 	sortDocuments(mergedDocuments, filter)
 
-	results, count := paginate(
+	facets := buildFacets(mergedDocuments)
+	results, total, page, pageSize := paginate(
 		mergedDocuments,
 		filter.Page,
 		filter.PageSize,
 	)
-	return results, count, nil
+
+	return &rsd.SearchDocumentsResponse{
+		Results:         results,
+		Total:           total,
+		Page:            page,
+		PageSize:        pageSize,
+		Facets:          facets,
+		ExternalWarning: externalWarning,
+	}, nil
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Lấy thông tin chi tiết một bài báo đã lưu trong bảng research_document
+// - Cách hoạt động : Phục vụ khôi phục trang PaperDetailPage khi F5 URL /papers/:id
+// - Lưu ý          : Kiểm soát trả FileURL hợp lệ và chỉ gắn Projects của chính user gọi API
+// --------------------------------------------------------------------------
+func (s *service) GetDocumentDetail(ctx context.Context, userID uint, docID uint) (*rsd.EntitySearchResult, error) {
+	if docID == 0 {
+		return nil, ErrDocumentNotFound
+	}
+	doc, err := s.repo.FindDocumentByID(ctx, docID)
+	if err != nil {
+		return nil, err
+	}
+	if doc == nil {
+		return nil, ErrDocumentNotFound
+	}
+
+	cleanFileURL := rsd.SanitizePDFURL(doc.FileURL)
+	docURL := strings.TrimSpace(doc.DocumentURL)
+	if cleanFileURL != "" && !doc.IsOpenAccess && docURL != "" && strings.EqualFold(cleanFileURL, docURL) {
+		cleanFileURL = ""
+	}
+	if docURL == "" && doc.DOI != "" {
+		docURL = "https://doi.org/" + rsd.NormalizeDOI(doc.DOI)
+	}
+
+	res := &rsd.EntitySearchResult{
+		ID:              doc.ID,
+		Source:          strings.TrimSpace(doc.Source),
+		InSystem:        true,
+		OpenAlexID:      strings.TrimSpace(doc.OpenAlexID),
+		ArxivID:         strings.TrimSpace(doc.ArxivID),
+		Title:           strings.TrimSpace(doc.Title),
+		Authors:         doc.Authors,
+		Abstract:        strings.TrimSpace(doc.Abstract),
+		PublicationYear: doc.PublicationYear,
+		Venue:           strings.TrimSpace(doc.Venue),
+		DOI:             rsd.NormalizeDOI(doc.DOI),
+		CitationCount:   doc.CitationCount,
+		IsOpenAccess:    doc.IsOpenAccess,
+		OAStatus:        strings.TrimSpace(doc.OAStatus),
+		OpenAccessURL:   strings.TrimSpace(doc.OpenAccessURL),
+		DocumentURL:     docURL,
+		FileURL:         cleanFileURL,
+		HasPDF:          cleanFileURL != "",
+	}
+
+	if tagMap, err := s.repo.GetUserProjectTagsForDocuments(ctx, userID, []uint{doc.ID}); err == nil {
+		if tags, ok := tagMap[doc.ID]; ok {
+			res.Projects = tags
+		}
+	}
+	return res, nil
 }
 
 func sortDocuments(
@@ -219,6 +716,11 @@ func sortDocuments(
 	sortBy := strings.ToLower(strings.TrimSpace(filter.SortBy))
 	isAscending := strings.ToLower(strings.TrimSpace(filter.Order)) == "asc"
 
+	// Khi chọn "relevance": giữ nguyên thứ tự độ liên quan trả về từ bộ máy tìm kiếm
+	if sortBy == "relevance" || (sortBy == "" && len(filter.Rules) > 0) {
+		return
+	}
+
 	sort.SliceStable(documents, func(i, j int) bool {
 		switch sortBy {
 		case "year":
@@ -227,6 +729,10 @@ func sortDocuments(
 					return documents[i].PublicationYear < documents[j].PublicationYear
 				}
 				return documents[i].PublicationYear > documents[j].PublicationYear
+			}
+
+			if documents[i].CitationCount != documents[j].CitationCount {
+				return documents[i].CitationCount > documents[j].CitationCount
 			}
 
 			// Tie-break theo title, cùng chiều isAscending
@@ -262,7 +768,10 @@ func sortDocuments(
 			return left > right
 
 		default:
-			return documents[i].PublicationYear > documents[j].PublicationYear
+			if documents[i].PublicationYear != documents[j].PublicationYear {
+				return documents[i].PublicationYear > documents[j].PublicationYear
+			}
+			return documents[i].CitationCount > documents[j].CitationCount
 		}
 	})
 }
@@ -348,10 +857,13 @@ func (s *service) SaveReferenceToProject(
 	if fileURL == "" && req.PdfURL != "" {
 		fileURL = strings.TrimSpace(req.PdfURL)
 	}
+	fileURL = rsd.SanitizePDFURL(fileURL)
 
 	docURL := strings.TrimSpace(req.DocumentURL)
-	if docURL == "" && req.DOI != "" {
-		docURL = req.DOI
+	if docURL == "" && strings.TrimSpace(req.DOI) != "" {
+		if cleanDOI := normalizeKey(req.DOI); cleanDOI != "" {
+			docURL = "https://doi.org/" + cleanDOI
+		}
 	}
 
 	openAlexID := strings.TrimSpace(req.OpenAlexID)
@@ -419,6 +931,8 @@ func (s *service) SaveReferenceToProject(
 		}
 	}
 
+	doc.FileURL = rsd.SanitizePDFURL(doc.FileURL)
+
 	// 5. Kiểm tra bài báo đã được liên kết với dự án trong reference_document chưa
 	ref, alreadyExists, err := s.repo.CheckReferenceExists(ctx, req.ProjectID, doc.ID)
 	if err != nil {
@@ -457,7 +971,19 @@ func (s *service) GetProjectReferences(ctx context.Context, userID uint, project
 	if !isMember {
 		return nil, ErrUnauthorizedProject
 	}
-	return s.repo.GetProjectReferences(ctx, projectID)
+	refs, err := s.repo.GetProjectReferences(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range refs {
+		cleanPDF := rsd.SanitizePDFURL(refs[i].Document.FileURL)
+		if cleanPDF != "" && !refs[i].Document.IsOpenAccess &&
+			strings.EqualFold(cleanPDF, strings.TrimSpace(refs[i].Document.DocumentURL)) {
+			cleanPDF = ""
+		}
+		refs[i].Document.FileURL = cleanPDF
+	}
+	return refs, nil
 }
 
 func (s *service) RemoveReferenceFromProject(ctx context.Context, userID uint, projectID uint, docID uint) error {

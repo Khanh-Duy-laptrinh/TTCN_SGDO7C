@@ -30,7 +30,9 @@ type ProjectListResponse struct {
 	Projects       []ProjectResponse `json:"projects"`
 	TotalCount     int64             `json:"total_count"`
 	ActiveCount    int64             `json:"active_count"`
+	OnHoldCount    int64             `json:"on_hold_count"`
 	CompletedCount int64             `json:"completed_count"`
+	ArchivedCount  int64             `json:"archived_count"`
 	FilteredCount  int64             `json:"filtered_count"`
 	Page           int               `json:"page"`
 	Limit          int               `json:"limit"`

@@ -2,6 +2,7 @@ package category
 
 import (
 	"context"
+	"strings"
 
 	categorymodel "openresearch-backend/models/category"
 
@@ -24,6 +25,11 @@ func NewRepository(db *gorm.DB) Repository {
 	return &repository{db: db}
 }
 
+// normalizeCategoryName chuẩn hóa khoảng trắng thừa cho tên lĩnh vực nghiên cứu
+func normalizeCategoryName(name string) string {
+	return strings.Join(strings.Fields(strings.TrimSpace(name)), " ")
+}
+
 func (r *repository) FindAll(ctx context.Context) ([]categorymodel.Category, error) {
 	var categories []categorymodel.Category
 	err := r.db.WithContext(ctx).Order("id ASC").Find(&categories).Error
@@ -43,25 +49,36 @@ func (r *repository) FindByID(ctx context.Context, id uint) (*categorymodel.Cate
 }
 
 func (r *repository) FindByName(ctx context.Context, name string) (*categorymodel.Category, error) {
+	clean := normalizeCategoryName(name)
 	var cat categorymodel.Category
-	err := r.db.WithContext(ctx).Where("category_name = ?", name).First(&cat).Error
+	err := r.db.WithContext(ctx).
+		Where("LOWER(TRIM(category_name)) = ?", strings.ToLower(clean)).
+		First(&cat).Error
 	if err != nil {
 		return nil, err
 	}
 	return &cat, nil
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Tìm lĩnh vực theo tên không phân biệt hoa/thường hoặc tạo mới nếu chưa có
+// - Cách hoạt động : Chuẩn hóa khoảng trắng, tra cứu trùng khớp LOWER(TRIM),
+//                    nếu chưa tồn tại thì chèn mới vào bảng category để tái sử dụng
+// - Lưu ý          : Thử tìm lại nếu gặp xung đột đồng thời trên unique index
+// --------------------------------------------------------------------------
 func (r *repository) FindOrCreateByName(ctx context.Context, name string) (*categorymodel.Category, error) {
-	var cat categorymodel.Category
-	err := r.db.WithContext(ctx).Where("category_name = ?", name).First(&cat).Error
-	if err == nil {
-		return &cat, nil
+	clean := normalizeCategoryName(name)
+	if existing, err := r.FindByName(ctx, clean); err == nil {
+		return existing, nil
 	}
 
 	newCat := categorymodel.Category{
-		Name: name,
+		Name: clean,
 	}
 	if err := r.db.WithContext(ctx).Create(&newCat).Error; err != nil {
+		if existing, findErr := r.FindByName(ctx, clean); findErr == nil {
+			return existing, nil
+		}
 		return nil, err
 	}
 	return &newCat, nil

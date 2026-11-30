@@ -428,8 +428,119 @@
 .project-reference-actions {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  flex-wrap: wrap;
+  gap: 0.45rem;
   flex-shrink: 0;
+}
+
+.project-ref-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.project-ref-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.project-ref-search-icon {
+  position: absolute;
+  left: 0.6rem;
+  font-size: 16px;
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+.project-ref-search-input {
+  width: 220px;
+  padding: 0.4rem 1.8rem 0.4rem 1.9rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  font-size: 0.75rem;
+  color: #0f172a;
+  background: #ffffff;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.project-ref-search-input:focus {
+  outline: none;
+  border-color: #5138d6;
+  box-shadow: 0 0 0 2px rgba(81, 56, 214, 0.12);
+}
+
+.project-ref-search-clear {
+  position: absolute;
+  right: 0.35rem;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+}
+
+.project-btn-bibtex {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.42rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #1e293b;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.project-btn-bibtex:hover {
+  background: #eef2ff;
+  border-color: #c7d2fe;
+  color: #4338ca;
+}
+
+.project-btn-cite {
+  padding: 0.35rem 0.55rem;
+  border-radius: 0.45rem;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 150ms ease;
+}
+
+.project-btn-cite:hover {
+  background: #f1f5f9;
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+
+.project-btn-ai {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.38rem 0.65rem;
+  border-radius: 0.45rem;
+  border: 1px solid #ddd6fe;
+  background: #f5f3ff;
+  color: #6d28d9;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.project-btn-ai:hover {
+  background: #ede9fe;
+  border-color: #c4b5fd;
 }
 
 .project-pane-empty {

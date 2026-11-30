@@ -50,6 +50,14 @@ func parseProjectID(param string) (uint, error) {
 }
 
 func (c *Controller) SearchDocuments(ctx *gin.Context) {
+	userID, ok := getUserID(ctx)
+	if !ok {
+		ctx.JSON(http.StatusUnauthorized, gin.H{
+			"message": "Không tìm thấy thông tin xác thực",
+		})
+		return
+	}
+
 	var filter rsd.DocumentFilter
 	if err := ctx.ShouldBindQuery(&filter); err != nil {
 		ctx.JSON(http.StatusBadRequest, gin.H{
@@ -57,18 +65,57 @@ func (c *Controller) SearchDocuments(ctx *gin.Context) {
 		})
 		return
 	}
-	results, total, err := c.service.SearchDocuments(ctx.Request.Context(), filter)
+
+	res, err := c.service.SearchDocuments(ctx.Request.Context(), userID, filter)
 	if err != nil {
+		if errors.Is(err, sv.ErrUnauthorizedProject) {
+			ctx.JSON(http.StatusForbidden, gin.H{
+				"message": "Bạn không có quyền xem tài liệu của dự án này",
+			})
+			return
+		}
 		ctx.JSON(http.StatusInternalServerError, gin.H{
 			"message": "Lỗi khi tìm kiếm tài liệu",
 			"error":   err.Error(),
 		})
 		return
 	}
-	ctx.JSON(http.StatusOK, gin.H{
-		"results": results,
-		"total":   total,
-	})
+	ctx.JSON(http.StatusOK, res)
+}
+
+// GetDocumentDetail trả về chi tiết một tài liệu khoa học đã lưu trong hệ thống
+func (c *Controller) GetDocumentDetail(ctx *gin.Context) {
+	userID, ok := getUserID(ctx)
+	if !ok {
+		ctx.JSON(http.StatusUnauthorized, gin.H{
+			"message": "Không tìm thấy thông tin xác thực",
+		})
+		return
+	}
+
+	docIDVal, err := strconv.ParseUint(ctx.Param("id"), 10, 32)
+	if err != nil || docIDVal == 0 {
+		ctx.JSON(http.StatusBadRequest, gin.H{
+			"message": "Mã ID tài liệu không hợp lệ",
+		})
+		return
+	}
+
+	doc, err := c.service.GetDocumentDetail(ctx.Request.Context(), userID, uint(docIDVal))
+	if err != nil {
+		if errors.Is(err, sv.ErrDocumentNotFound) {
+			ctx.JSON(http.StatusNotFound, gin.H{
+				"message": "Không tìm thấy tài liệu khoa học trong hệ thống",
+			})
+			return
+		}
+		ctx.JSON(http.StatusInternalServerError, gin.H{
+			"message": "Không thể tải chi tiết tài liệu khoa học",
+			"error":   err.Error(),
+		})
+		return
+	}
+	ctx.JSON(http.StatusOK, doc)
 }
 
 // SaveReferenceToProject lưu bài báo vào dự án nghiên cứu

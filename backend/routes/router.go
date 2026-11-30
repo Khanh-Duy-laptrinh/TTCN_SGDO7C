@@ -33,7 +33,7 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 	khi khởi động project */
 
 	openAlex := &http.Client{
-		Timeout: 10 * time.Second,
+		Timeout: 15 * time.Second,
 	}
 
 	mailto := os.Getenv("OPENALEX_MAILTO")
@@ -153,6 +153,7 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 	search := router.Group("/api/research", authMiddleware, researcherGuard)
 	{
 		search.GET("", researchController.SearchDocuments)
+		search.GET("/:id", researchController.GetDocumentDetail)
 		search.POST("/reference", researchController.SaveReferenceToProject)
 	}
 
