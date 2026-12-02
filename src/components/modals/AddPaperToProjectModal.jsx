@@ -333,6 +333,17 @@ export const AddPaperToProjectModal = () => {
                 const projectId = Number(project.id);
                 const isLinked = linkedIds.has(projectId);
                 const isBusy = busyProjectId === projectId;
+                const projectStatus = String(
+                  project.status || "ACTIVE",
+                ).toUpperCase();
+                const isProjectActive = projectStatus === "ACTIVE";
+                const statusBadgeLabel =
+                  project.statusLabel ||
+                  (projectStatus === "ON_HOLD"
+                    ? "Đang tạm dừng"
+                    : projectStatus === "COMPLETED"
+                      ? "Đã hoàn thành"
+                      : "Không hoạt động");
                 const projectName =
                   project.name || project.project_name || "Dự án không tên";
                 const projectCode =
@@ -357,6 +368,17 @@ export const AddPaperToProjectModal = () => {
                       </div>
                       <div className="add-paper-project-sub">
                         <span>{paperCount} tài liệu</span>
+                        {!isProjectActive && (
+                          <span className="add-paper-lock-pill">
+                            <span
+                              className="material-symbols-outlined"
+                              style={{ fontSize: "13px" }}
+                            >
+                              lock
+                            </span>
+                            {statusBadgeLabel}
+                          </span>
+                        )}
                         {isLinked && (
                           <span className="add-paper-linked-pill">
                             <span
@@ -375,10 +397,18 @@ export const AddPaperToProjectModal = () => {
                       {isLinked ? (
                         <button
                           type="button"
-                          disabled={busyProjectId !== null || !currentDocId}
+                          disabled={
+                            busyProjectId !== null ||
+                            !currentDocId ||
+                            !isProjectActive
+                          }
                           onClick={() => handleRemoveFromProject(project)}
                           className="add-paper-btn-remove"
-                          title="Gỡ tài liệu khỏi dự án này"
+                          title={
+                            !isProjectActive
+                              ? `Dự án ${statusBadgeLabel.toLowerCase()} — chế độ chỉ xem`
+                              : "Gỡ tài liệu khỏi dự án này"
+                          }
                         >
                           <span
                             className="material-symbols-outlined"
@@ -391,10 +421,14 @@ export const AddPaperToProjectModal = () => {
                       ) : (
                         <button
                           type="button"
-                          disabled={busyProjectId !== null}
+                          disabled={busyProjectId !== null || !isProjectActive}
                           onClick={() => handleSaveToProject(project)}
                           className="add-paper-btn-save"
-                          title="Lưu tài liệu vào dự án này"
+                          title={
+                            !isProjectActive
+                              ? `Dự án ${statusBadgeLabel.toLowerCase()} — không thể lưu thêm`
+                              : "Lưu tài liệu vào dự án này"
+                          }
                         >
                           <span
                             className="material-symbols-outlined"

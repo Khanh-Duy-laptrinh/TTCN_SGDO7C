@@ -17,7 +17,7 @@ export const AppProvider = ({ children }) => {
   };
 
   const auth = useAuthFeature(showToast);
-  const project = useProjectFeature(showToast);
+  const project = useProjectFeature(showToast, auth.user);
   const paper = usePaperFeature(project.setProjects, showToast);
   const manuscript = useManuscriptFeature(
     auth.user,
@@ -26,7 +26,7 @@ export const AppProvider = ({ children }) => {
     showToast,
   );
   const modal = useModalFeature();
-  const ai = useAiFeature();
+  const ai = useAiFeature(showToast, auth.user);
 
   const value = {
     ...auth,

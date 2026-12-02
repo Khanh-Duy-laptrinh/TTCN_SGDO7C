@@ -15,18 +15,18 @@ const (
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Thực thể ánh xạ bảng user_account trong MySQL
-// - Cách hoạt động : Ánh xạ trực tiếp các cột của bảng user_account sang struct Go
+// - Cách hoạt động : Khai báo tường minh toàn bộ gorm:"column:..." khớp schema MySQL
 // - Lưu ý          : Avatar_url dùng *string để khớp cột avatar_url cho phép NULL trong DB
 // --------------------------------------------------------------------------
 type User struct {
-	Id            uint      `binding:"required" json:"id" gorm:"primaryKey"`
-	Role_id       uint      `binding:"required" json:"role_id"`
-	User_name     string    `binding:"required" json:"user_name"`
-	Email         string    `binding:"email,required" json:"email" gorm:"uniqueIndex;not null"`
-	Password_hash string    `binding:"required" json:"-"`
-	Avatar_url    *string   `binding:"-" json:"avatar_url"`
+	Id            uint      `json:"id" gorm:"column:id;primaryKey;autoIncrement"`
+	Role_id       uint      `json:"role_id" gorm:"column:role_id;not null;index"`
+	User_name     string    `json:"user_name" gorm:"column:user_name;size:100;not null"`
+	Email         string    `json:"email" gorm:"column:email;size:255;uniqueIndex;not null"`
+	Password_hash string    `json:"-" gorm:"column:password_hash;size:255;not null"`
+	Avatar_url    *string   `json:"avatar_url" gorm:"column:avatar_url;size:255"`
 	Status        string    `json:"status" gorm:"column:status;size:30;not null;default:ACTIVE"`
-	CreatedAt     time.Time `binding:"required" json:"created_at"`
+	CreatedAt     time.Time `json:"created_at" gorm:"column:created_at;autoCreateTime"`
 }
 
 func (User) TableName() string {

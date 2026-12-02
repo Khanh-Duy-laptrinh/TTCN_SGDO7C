@@ -53,10 +53,10 @@ func (r *repository) GetSummaryKPI(ctx context.Context, userID uint) (dashmodel.
 	}
 	summary.TotalReferences = totalRefs
 
-	// 3. Total manuscripts (chỉ đếm bản thảo thuộc dự án user đang còn quyền truy cập)
+	// 3. Total manuscripts (chỉ đếm bản thảo chưa lưu trữ thuộc dự án user đang còn quyền truy cập)
 	var totalManuscripts int64
 	err = r.db.WithContext(ctx).Table("paper").
-		Where("project_id IN ("+activeProjectIDsSubquery+")", userID, userID).
+		Where("UPPER(status) <> 'ARCHIVED' AND project_id IN ("+activeProjectIDsSubquery+")", userID, userID).
 		Count(&totalManuscripts).Error
 	if err != nil {
 		return summary, err
@@ -107,7 +107,7 @@ func (r *repository) GetRecentProjects(ctx context.Context, userID uint, limit i
 			COALESCE(c.category_name, 'Trí tuệ nhân tạo (AI)') AS category_name,
 			p.status,
 			COALESCE((SELECT COUNT(*) FROM reference_document ref WHERE ref.project_id = p.id), 0) AS references_count,
-			COALESCE((SELECT COUNT(*) FROM paper pap WHERE pap.project_id = p.id), 0) AS manuscripts_count,
+			COALESCE((SELECT COUNT(*) FROM paper pap WHERE pap.project_id = p.id AND UPPER(pap.status) <> 'ARCHIVED'), 0) AS manuscripts_count,
 			COALESCE((SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND UPPER(t.status) <> 'CANCELLED'), 0) AS total_tasks,
 			COALESCE((SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND UPPER(t.status) = 'DONE'), 0) AS completed_tasks
 		FROM project p
@@ -171,6 +171,14 @@ type paperRow struct {
 	Year          int       `gorm:"column:year"`
 	DOI           string    `gorm:"column:doi"`
 	Venue         string    `gorm:"column:venue"`
+	Volume        string    `gorm:"column:volume"`
+	Issue         string    `gorm:"column:issue"`
+	FirstPage     string    `gorm:"column:first_page"`
+	LastPage      string    `gorm:"column:last_page"`
+	Publisher     string    `gorm:"column:publisher"`
+	ISSN          string    `gorm:"column:issn"`
+	Language      string    `gorm:"column:language"`
+	DocumentType  string    `gorm:"column:document_type"`
 	CitationCount uint64    `gorm:"column:citation_count"`
 	OpenAccess    bool      `gorm:"column:open_access"`
 	OAStatus      string    `gorm:"column:oa_status"`
@@ -225,6 +233,14 @@ func (r *repository) GetRecentPapers(ctx context.Context, userID uint, limit int
 			COALESCE(NULLIF(rd.publication_year, 0), YEAR(rd.created_at)) AS year,
 			COALESCE(rd.doi, '') AS doi,
 			COALESCE(NULLIF(rd.venue, ''), rd.source, 'OpenResearch') AS venue,
+			COALESCE(rd.volume, '') AS volume,
+			COALESCE(rd.issue, '') AS issue,
+			COALESCE(rd.first_page, '') AS first_page,
+			COALESCE(rd.last_page, '') AS last_page,
+			COALESCE(rd.publisher, '') AS publisher,
+			COALESCE(rd.issn, '') AS issn,
+			COALESCE(rd.language, '') AS language,
+			COALESCE(rd.document_type, '') AS document_type,
 			COALESCE(rd.citation_count, 0) AS citation_count,
 			rd.is_open_access AS open_access,
 			COALESCE(rd.oa_status, '') AS oa_status,
@@ -257,6 +273,14 @@ func (r *repository) GetRecentPapers(ctx context.Context, userID uint, limit int
 			Year:          row.Year,
 			DOI:           row.DOI,
 			Venue:         row.Venue,
+			Volume:        strings.TrimSpace(row.Volume),
+			Issue:         strings.TrimSpace(row.Issue),
+			FirstPage:     strings.TrimSpace(row.FirstPage),
+			LastPage:      strings.TrimSpace(row.LastPage),
+			Publisher:     strings.TrimSpace(row.Publisher),
+			ISSN:          strings.TrimSpace(row.ISSN),
+			Language:      strings.TrimSpace(row.Language),
+			DocumentType:  strings.TrimSpace(row.DocumentType),
 			CitationCount: row.CitationCount,
 			OpenAccess:    row.OpenAccess,
 			OAStatus:      strings.TrimSpace(row.OAStatus),

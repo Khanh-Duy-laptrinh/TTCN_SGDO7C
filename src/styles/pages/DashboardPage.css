@@ -576,6 +576,143 @@
   background: #e2e8f0;
 }
 
+/* Pending Project Invitations Banner */
+.dashboard-invite-banner {
+  background: linear-gradient(135deg, #f5f3ff 0%, #ffffff 100%);
+  border: 1px solid #ddd6fe;
+  border-radius: 0.75rem;
+  padding: 1rem 1.125rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.dashboard-invite-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.dashboard-invite-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.dashboard-invite-icon {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 0.5rem;
+  background: #ede9fe;
+  color: #5138d6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.125rem;
+}
+
+.dashboard-invite-title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: #1e1b4b;
+}
+
+.dashboard-invite-sub {
+  margin: 0.125rem 0 0;
+  font-size: 0.75rem;
+  color: #64748b;
+}
+
+.dashboard-invite-list {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.dashboard-invite-row {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.625rem;
+  padding: 0.625rem 0.875rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.dashboard-invite-info {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.dashboard-invite-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 0.375rem;
+  background: rgba(81, 56, 214, 0.1);
+  color: #5138d6;
+}
+
+.dashboard-invite-name {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.dashboard-invite-owner {
+  font-size: 0.75rem;
+  color: #64748b;
+}
+
+.dashboard-invite-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.dashboard-invite-accept,
+.dashboard-invite-decline {
+  padding: 0.375rem 0.75rem;
+  border-radius: 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dashboard-invite-accept {
+  border: 0;
+  background: #5138d6;
+  color: #ffffff;
+}
+
+.dashboard-invite-accept:hover:not(:disabled) {
+  background: #432ec0;
+}
+
+.dashboard-invite-decline {
+  border: 1px solid #fecaca;
+  background: #ffffff;
+  color: #dc2626;
+}
+
+.dashboard-invite-decline:hover:not(:disabled) {
+  background: #fef2f2;
+}
+
+.dashboard-invite-accept:disabled,
+.dashboard-invite-decline:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 @media (max-width: 1023px) {
   .dashboard-kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

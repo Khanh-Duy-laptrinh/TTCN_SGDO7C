@@ -256,8 +256,9 @@ func cleanSubtaskTitles(raw []string) []string {
 		if clean == "" {
 			continue
 		}
-		if len(clean) > 255 {
-			clean = clean[:255]
+		// Cắt theo số ký tự Unicode (rune) để không làm gãy dấu tiếng Việt giữa byte UTF-8
+		if runes := []rune(clean); len(runes) > 255 {
+			clean = string(runes[:255])
 		}
 		result = append(result, clean)
 	}
@@ -314,7 +315,7 @@ func (s *service) CreateTask(ctx context.Context, userID uint, projectID uint, r
 	}
 
 	title := strings.TrimSpace(req.Title)
-	if len(title) < 3 || len(title) > 255 {
+	if runeLen := len([]rune(title)); runeLen < 3 || runeLen > 255 {
 		return nil, &ServiceError{
 			StatusCode: http.StatusBadRequest,
 			Message:    "Tiêu đề công việc phải từ 3 đến 255 ký tự",
@@ -399,7 +400,7 @@ func (s *service) UpdateTask(ctx context.Context, userID uint, projectID uint, t
 	updates := make(map[string]interface{})
 	if strings.TrimSpace(req.Title) != "" {
 		title := strings.TrimSpace(req.Title)
-		if len(title) < 3 || len(title) > 255 {
+		if runeLen := len([]rune(title)); runeLen < 3 || runeLen > 255 {
 			return nil, &ServiceError{
 				StatusCode: http.StatusBadRequest,
 				Message:    "Tiêu đề công việc phải từ 3 đến 255 ký tự",

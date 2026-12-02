@@ -13,10 +13,12 @@ import (
 )
 
 var (
-	ErrMemberExists      = errors.New("người dùng này đã là thành viên của dự án")
-	ErrCannotRemoveOwner = errors.New("không thể xóa chủ nhiệm đề tài khỏi dự án")
-	ErrMemberNotFound    = errors.New("thành viên không thuộc dự án hoặc đã rời dự án")
-	ErrProjectNotFound   = errors.New("không tìm thấy dự án nghiên cứu")
+	ErrMemberExists       = errors.New("người dùng này đã là thành viên chính thức của dự án")
+	ErrInvitationPending  = errors.New("đã gửi lời mời cho người dùng này, đang chờ phản hồi")
+	ErrInvitationNotFound = errors.New("không tìm thấy lời mời tham gia dự án hoặc lời mời đã được xử lý")
+	ErrCannotRemoveOwner  = errors.New("không thể xóa chủ nhiệm đề tài khỏi dự án")
+	ErrMemberNotFound     = errors.New("thành viên không thuộc dự án hoặc đã rời dự án")
+	ErrProjectNotFound    = errors.New("không tìm thấy dự án nghiên cứu")
 )
 
 type Repository interface {
@@ -28,9 +30,13 @@ type Repository interface {
 	CountStatsByUserID(ctx context.Context, userID uint) (total int64, active int64, completed int64, err error)
 	CountStatusBreakdownByUserID(ctx context.Context, userID uint) (total int64, active int64, onHold int64, completed int64, archived int64, err error)
 	ListMembers(ctx context.Context, projectID uint) ([]projectmodel.ProjectMemberResponse, error)
-	AddMember(ctx context.Context, projectID uint, userID uint) error
+	ListMembersWithInvited(ctx context.Context, projectID uint) ([]projectmodel.ProjectMemberResponse, error)
+	InviteMember(ctx context.Context, projectID uint, userID uint) error
 	RemoveMember(ctx context.Context, projectID uint, targetUserID uint) error
 	GetMemberDetail(ctx context.Context, projectID uint, userID uint) (*projectmodel.ProjectMemberResponse, error)
+	ListUserInvitations(ctx context.Context, userID uint) ([]projectmodel.ProjectInvitationResponse, error)
+	AcceptInvitation(ctx context.Context, projectID uint, userID uint) error
+	DeclineInvitation(ctx context.Context, projectID uint, userID uint) error
 }
 
 type repository struct {
@@ -209,7 +215,7 @@ func (r *repository) ListByUserID(ctx context.Context, userID uint, status strin
 			p.updated_at,
 			COALESCE((SELECT COUNT(*) FROM project_member pm WHERE pm.project_id = p.id AND pm.status = 'ACTIVE' AND pm.leave_at IS NULL), 1) AS members_count,
 			COALESCE((SELECT COUNT(*) FROM reference_document ref WHERE ref.project_id = p.id), 0) AS references_count,
-			COALESCE((SELECT COUNT(*) FROM paper pap WHERE pap.project_id = p.id), 0) AS manuscripts_count,
+			COALESCE((SELECT COUNT(*) FROM paper pap WHERE pap.project_id = p.id AND UPPER(pap.status) <> 'ARCHIVED'), 0) AS manuscripts_count,
 			COALESCE((SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND UPPER(t.status) <> 'CANCELLED'), 0) AS total_tasks,
 			COALESCE((SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND UPPER(t.status) = 'DONE'), 0) AS completed_tasks
 	` + whereClause + " ORDER BY p.updated_at DESC, p.id DESC LIMIT ? OFFSET ?"
@@ -243,7 +249,7 @@ func (r *repository) FindByID(ctx context.Context, projectID uint) (*projectmode
 			p.updated_at,
 			COALESCE((SELECT COUNT(*) FROM project_member pm WHERE pm.project_id = p.id AND pm.status = 'ACTIVE' AND pm.leave_at IS NULL), 1) AS members_count,
 			COALESCE((SELECT COUNT(*) FROM reference_document ref WHERE ref.project_id = p.id), 0) AS references_count,
-			COALESCE((SELECT COUNT(*) FROM paper pap WHERE pap.project_id = p.id), 0) AS manuscripts_count,
+			COALESCE((SELECT COUNT(*) FROM paper pap WHERE pap.project_id = p.id AND UPPER(pap.status) <> 'ARCHIVED'), 0) AS manuscripts_count,
 			COALESCE((SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND UPPER(t.status) <> 'CANCELLED'), 0) AS total_tasks,
 			COALESCE((SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND UPPER(t.status) = 'DONE'), 0) AS completed_tasks
 		FROM project p
@@ -448,7 +454,7 @@ func toMemberResponse(row memberRow) projectmodel.ProjectMemberResponse {
 	}
 }
 
-func (r *repository) ListMembers(ctx context.Context, projectID uint) ([]projectmodel.ProjectMemberResponse, error) {
+func (r *repository) listMembersByStatuses(ctx context.Context, projectID uint, statuses []string) ([]projectmodel.ProjectMemberResponse, error) {
 	var rows []memberRow
 	query := `
 		SELECT 
@@ -466,10 +472,10 @@ func (r *repository) ListMembers(ctx context.Context, projectID uint) ([]project
 		JOIN user_account u ON pm.user_id = u.id
 		JOIN project p ON pm.project_id = p.id
 		LEFT JOIN role r ON u.role_id = r.id
-		WHERE pm.project_id = ? AND pm.status = 'ACTIVE' AND pm.leave_at IS NULL
-		ORDER BY is_owner DESC, pm.joined_at ASC
+		WHERE pm.project_id = ? AND UPPER(pm.status) IN ? AND pm.leave_at IS NULL
+		ORDER BY is_owner DESC, FIELD(UPPER(pm.status), 'ACTIVE', 'INVITED') ASC, pm.joined_at ASC
 	`
-	if err := r.db.WithContext(ctx).Raw(query, projectID).Scan(&rows).Error; err != nil {
+	if err := r.db.WithContext(ctx).Raw(query, projectID, statuses).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 
@@ -480,22 +486,40 @@ func (r *repository) ListMembers(ctx context.Context, projectID uint) ([]project
 	return res, nil
 }
 
-func (r *repository) AddMember(ctx context.Context, projectID uint, userID uint) error {
+func (r *repository) ListMembers(ctx context.Context, projectID uint) ([]projectmodel.ProjectMemberResponse, error) {
+	return r.listMembersByStatuses(ctx, projectID, []string{projectmodel.MemberStatusActive})
+}
+
+func (r *repository) ListMembersWithInvited(ctx context.Context, projectID uint) ([]projectmodel.ProjectMemberResponse, error) {
+	return r.listMembersByStatuses(ctx, projectID, []string{projectmodel.MemberStatusActive, projectmodel.MemberStatusInvited})
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Gửi lời mời tham gia dự án ở trạng thái INVITED thay vì thêm thẳng ACTIVE
+// - Cách hoạt động :
+//   1. Nếu đang ACTIVE -> báo đã là thành viên chính thức (ErrMemberExists).
+//   2. Nếu đang INVITED -> báo đang chờ phản hồi (ErrInvitationPending).
+//   3. Nếu chưa có hoặc từng LEFT -> tạo/khôi phục sang INVITED để người nhận xác nhận.
+// - Lưu ý          : Người đang INVITED chưa có quyền xem chi tiết dự án hoặc nhận Task
+// --------------------------------------------------------------------------
+func (r *repository) InviteMember(ctx context.Context, projectID uint, userID uint) error {
 	var existing projectmodel.ProjectMember
 	err := r.db.WithContext(ctx).
 		Where("project_id = ? AND user_id = ?", projectID, userID).
 		First(&existing).Error
 
 	if err == nil {
-		// Nếu thành viên đang hoạt động thì từ chối thêm trùng
-		if strings.EqualFold(existing.Status, projectmodel.MemberStatusActive) && existing.LeaveAt == nil {
+		upperStatus := strings.ToUpper(strings.TrimSpace(existing.Status))
+		if upperStatus == projectmodel.MemberStatusActive && existing.LeaveAt == nil {
 			return ErrMemberExists
 		}
-		// Khôi phục bản ghi thành viên đã rời dự án trước đó để giữ nguyên ràng buộc UNIQUE
+		if upperStatus == projectmodel.MemberStatusInvited && existing.LeaveAt == nil {
+			return ErrInvitationPending
+		}
 		return r.db.WithContext(ctx).Model(&projectmodel.ProjectMember{}).
 			Where("id = ?", existing.ID).
 			Updates(map[string]interface{}{
-				"status":    projectmodel.MemberStatusActive,
+				"status":    projectmodel.MemberStatusInvited,
 				"joined_at": time.Now(),
 				"leave_at":  nil,
 			}).Error
@@ -504,7 +528,7 @@ func (r *repository) AddMember(ctx context.Context, projectID uint, userID uint)
 			ProjectID: projectID,
 			UserID:    userID,
 			JoinedAt:  time.Now(),
-			Status:    projectmodel.MemberStatusActive,
+			Status:    projectmodel.MemberStatusInvited,
 		}
 		return r.db.WithContext(ctx).Create(&newMember).Error
 	}
@@ -512,11 +536,10 @@ func (r *repository) AddMember(ctx context.Context, projectID uint, userID uint)
 }
 
 // --------------------------------------------------------------------------
-// [CƠ CHẾ]: Xóa mềm thành viên khỏi dự án và giải phóng các công việc chưa kết toán
-// - Cách hoạt động : Bọc Transaction cập nhật project_member sang LEFT, gỡ người dùng
-//                    khỏi task_member của các task TODO/IN_PROGRESS/REVIEW trong dự án;
-//                    nếu task không còn ai phụ trách sẽ tự động trả về trạng thái TODO
-// - Lưu ý          : Giữ nguyên lịch sử người làm ở các task đã DONE hoặc CANCELLED
+// [CƠ CHẾ]: Thu hồi lời mời hoặc xóa mềm thành viên khỏi dự án
+// - Cách hoạt động : Với lời mời INVITED thì chỉ chuyển sang LEFT; với thành viên ACTIVE
+//                    còn gỡ thêm khỏi task_member các công việc chưa kết toán TODO/IN_PROGRESS/REVIEW
+// - Lưu ý          : Giữ nguyên lịch sử ở các công việc đã DONE hoặc CANCELLED
 // --------------------------------------------------------------------------
 func (r *repository) RemoveMember(ctx context.Context, projectID uint, targetUserID uint) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -533,19 +556,29 @@ func (r *repository) RemoveMember(ctx context.Context, projectID uint, targetUse
 			return ErrCannotRemoveOwner
 		}
 
-		// Xóa mềm: chỉ cập nhật các thành viên đang ACTIVE và leave_at IS NULL
+		var existing projectmodel.ProjectMember
+		if err := tx.Where("project_id = ? AND user_id = ? AND leave_at IS NULL AND UPPER(status) IN ?", projectID, targetUserID, []string{projectmodel.MemberStatusActive, projectmodel.MemberStatusInvited}).
+			First(&existing).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrMemberNotFound
+			}
+			return err
+		}
+
+		// Xóa mềm hoặc thu hồi lời mời về LEFT
 		now := time.Now()
-		res := tx.Model(&projectmodel.ProjectMember{}).
-			Where("project_id = ? AND user_id = ? AND status = ? AND leave_at IS NULL", projectID, targetUserID, projectmodel.MemberStatusActive).
+		if err := tx.Model(&projectmodel.ProjectMember{}).
+			Where("id = ?", existing.ID).
 			Updates(map[string]interface{}{
 				"status":   projectmodel.MemberStatusLeft,
 				"leave_at": &now,
-			})
-		if res.Error != nil {
-			return res.Error
+			}).Error; err != nil {
+			return err
 		}
-		if res.RowsAffected == 0 {
-			return ErrMemberNotFound
+
+		// Nếu là lời mời đang chờ thì không có task để gỡ
+		if strings.EqualFold(existing.Status, projectmodel.MemberStatusInvited) {
+			return nil
 		}
 
 		// Tìm tất cả công việc chưa kết toán/chưa hủy mà thành viên này đang phụ trách
@@ -610,4 +643,119 @@ func (r *repository) GetMemberDetail(ctx context.Context, projectID uint, userID
 
 	res := toMemberResponse(row)
 	return &res, nil
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Liệt kê các lời mời tham gia dự án đang chờ người dùng phản hồi (INVITED)
+// - Cách hoạt động : Chỉ lấy các lời mời gắn với dự án đang ACTIVE (trừ ARCHIVED/ON_HOLD)
+// - Lưu ý          : Dùng cho thông báo Sidebar, Dashboard và đầu trang Danh sách dự án
+// --------------------------------------------------------------------------
+func (r *repository) ListUserInvitations(ctx context.Context, userID uint) ([]projectmodel.ProjectInvitationResponse, error) {
+	type invRow struct {
+		ID          uint      `gorm:"column:id"`
+		ProjectID   uint      `gorm:"column:project_id"`
+		ProjectName string    `gorm:"column:project_name"`
+		Description string    `gorm:"column:description"`
+		Category    string    `gorm:"column:category_name"`
+		OwnerID     uint      `gorm:"column:owner_id"`
+		OwnerName   string    `gorm:"column:owner_name"`
+		OwnerEmail  string    `gorm:"column:owner_email"`
+		InvitedAt   time.Time `gorm:"column:invited_at"`
+	}
+
+	var rows []invRow
+	sql := `
+		SELECT
+			pm.id,
+			pm.project_id,
+			p.project_name,
+			COALESCE(p.description, '') AS description,
+			COALESCE(c.category_name, 'Chưa phân loại') AS category_name,
+			p.owner_id,
+			COALESCE(u.user_name, 'Chủ nhiệm đề tài') AS owner_name,
+			COALESCE(u.email, '') AS owner_email,
+			pm.joined_at AS invited_at
+		FROM project_member pm
+		JOIN project p ON pm.project_id = p.id
+		JOIN user_account u ON p.owner_id = u.id
+		LEFT JOIN category c ON p.category_id = c.id
+		WHERE pm.user_id = ?
+		  AND UPPER(pm.status) = 'INVITED'
+		  AND pm.leave_at IS NULL
+		  AND UPPER(p.status) = 'ACTIVE'
+		ORDER BY pm.joined_at DESC, pm.id DESC
+	`
+	if err := r.db.WithContext(ctx).Raw(sql, userID).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	res := make([]projectmodel.ProjectInvitationResponse, 0, len(rows))
+	for _, row := range rows {
+		invitedStr := ""
+		if !row.InvitedAt.IsZero() {
+			invitedStr = row.InvitedAt.Format("2006-01-02")
+		}
+		res = append(res, projectmodel.ProjectInvitationResponse{
+			ID:          row.ID,
+			ProjectID:   row.ProjectID,
+			ProjectCode: fmt.Sprintf("PRJ-%03d", row.ProjectID),
+			ProjectName: row.ProjectName,
+			Description: row.Description,
+			Category:    row.Category,
+			OwnerID:     row.OwnerID,
+			OwnerName:   row.OwnerName,
+			OwnerEmail:  row.OwnerEmail,
+			InvitedAt:   invitedStr,
+		})
+	}
+	return res, nil
+}
+
+// AcceptInvitation chuyển lời mời INVITED sang ACTIVE nếu dự án vẫn đang ACTIVE
+func (r *repository) AcceptInvitation(ctx context.Context, projectID uint, userID uint) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var projStatus string
+		if err := tx.Table("project").Select("UPPER(status)").Where("id = ?", projectID).Take(&projStatus).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrProjectNotFound
+			}
+			return err
+		}
+		if projStatus != projectmodel.StatusActive {
+			return ErrInvitationNotFound
+		}
+
+		res := tx.Model(&projectmodel.ProjectMember{}).
+			Where("project_id = ? AND user_id = ? AND UPPER(status) = ? AND leave_at IS NULL", projectID, userID, projectmodel.MemberStatusInvited).
+			Updates(map[string]interface{}{
+				"status":    projectmodel.MemberStatusActive,
+				"joined_at": time.Now(),
+				"leave_at":  nil,
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrInvitationNotFound
+		}
+		return nil
+	})
+}
+
+// DeclineInvitation từ chối lời mời tham gia dự án (chuyển sang LEFT)
+func (r *repository) DeclineInvitation(ctx context.Context, projectID uint, userID uint) error {
+	now := time.Now()
+	res := r.db.WithContext(ctx).Model(&projectmodel.ProjectMember{}).
+		Where("project_id = ? AND user_id = ? AND UPPER(status) = ? AND leave_at IS NULL", projectID, userID, projectmodel.MemberStatusInvited).
+		Updates(map[string]interface{}{
+			"status":   projectmodel.MemberStatusLeft,
+			"leave_at": &now,
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrInvitationNotFound
+	}
+	return nil
 }

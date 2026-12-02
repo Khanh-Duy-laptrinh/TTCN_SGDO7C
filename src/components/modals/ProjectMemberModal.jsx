@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { useApp } from "../../context/AppContext";
+import { API_BASE } from "../../context/features/useProjectFeature";
 import {
   buildMemberColorMap,
   getMemberColor,
@@ -24,13 +25,33 @@ const ProjectMemberModal = ({
         currentUser?.id &&
         String(project.ownerId) === String(currentUser.id))
   );
+  const isProjectActive =
+    String(project?.status || "ACTIVE").toUpperCase() === "ACTIVE";
   const [members, setMembers] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  const memberColorMap = useMemo(() => buildMemberColorMap(members), [members]);
-  const memberDisplayNameMap = useMemo(
-    () => buildMemberDisplayNameMap(members),
+  const activeMembers = useMemo(
+    () =>
+      members.filter(
+        (m) => String(m.status || "ACTIVE").toUpperCase() !== "INVITED",
+      ),
     [members],
+  );
+  const invitedMembers = useMemo(
+    () =>
+      members.filter(
+        (m) => String(m.status || "").toUpperCase() === "INVITED",
+      ),
+    [members],
+  );
+
+  const memberColorMap = useMemo(
+    () => buildMemberColorMap(activeMembers),
+    [activeMembers],
+  );
+  const memberDisplayNameMap = useMemo(
+    () => buildMemberDisplayNameMap(activeMembers),
+    [activeMembers],
   );
   const [errorMsg, setErrorMsg] = useState(null);
   const [emailInput, setEmailInput] = useState("");
@@ -46,22 +67,28 @@ const ProjectMemberModal = ({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`http://localhost:8080/api/projects/${project.id}/members`, {
-        method: "GET",
-        headers: {
-          "Content-Type": "application/json"
+      const res = await fetch(
+        `${API_BASE}/api/projects/${project.id}/members?include_invited=true`,
+        {
+          method: "GET",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          credentials: "include",
         },
-        credentials: "include"
-      });
+      );
       if (!res.ok) {
         const data2 = await res.json().catch(() => ({}));
         throw new Error(data2.message || "Không thể tải danh sách thành viên");
       }
       const data = await res.json();
       const list = Array.isArray(data) ? data : [];
+      const activeList = list.filter(
+        (m) => String(m.status || "ACTIVE").toUpperCase() !== "INVITED",
+      );
       setMembers(list);
       if (onMemberCountChangedRef.current) {
-        onMemberCountChangedRef.current(list.length);
+        onMemberCountChangedRef.current(activeList.length);
       }
     } catch (err) {
       if (err instanceof Error) {
@@ -91,41 +118,92 @@ const ProjectMemberModal = ({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose]);
   if (!isOpen) return null;
+  // Gửi lời mời tham gia dự án (tạo bản ghi INVITED, người nhận chấp nhận mới thành ACTIVE)
   const handleAddMember = async (e) => {
     e.preventDefault();
+    if (!isProjectActive) {
+      setAddError(
+        "Dự án không ở trạng thái Đang tiến hành nên không thể gửi lời mời mới.",
+      );
+      return;
+    }
     const email = emailInput.trim();
     if (!email) {
-      setAddError("Vui lòng nhập địa chỉ email của thành viên cần thêm.");
+      setAddError("Vui lòng nhập địa chỉ email của thành viên cần mời.");
       return;
     }
     try {
       setIsAdding(true);
       setAddError(null);
-      const res = await fetch(`http://localhost:8080/api/projects/${project.id}/members`, {
+      const res = await fetch(`${API_BASE}/api/projects/${project.id}/members`, {
         method: "POST",
         headers: {
-          "Content-Type": "application/json"
+          "Content-Type": "application/json",
         },
         credentials: "include",
-        body: JSON.stringify({ email })
+        body: JSON.stringify({ email }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.message || "Không thể thêm thành viên vào dự án");
+        throw new Error(data.message || "Không thể gửi lời mời tham gia dự án");
       }
       setEmailInput("");
-      showToast(`Đã thêm thành viên "${data.user_name || email}" vào dự án!`, "success");
+      showToast(
+        `Đã gửi lời mời tham gia dự án tới "${data.user_name || email}"!`,
+        "success",
+      );
       await fetchMembers();
     } catch (err) {
       if (err instanceof Error) {
         setAddError(err.message);
       } else {
-        setAddError("Không thể thêm thành viên vào nhóm.");
+        setAddError("Không thể gửi lời mời tham gia dự án.");
       }
     } finally {
       setIsAdding(false);
     }
   };
+
+  // Thu hồi lời mời đang chờ phản hồi (chuyển INVITED -> LEFT)
+  const handleCancelInvitation = async (member) => {
+    if (
+      !window.confirm(
+        `Bạn có muốn thu hồi lời mời tham gia dự án đã gửi cho "${member.user_name || member.email}"?`,
+      )
+    ) {
+      return;
+    }
+    try {
+      setRemovingId(member.user_id);
+      const res = await fetch(
+        `${API_BASE}/api/projects/${project.id}/members/${member.user_id}`,
+        {
+          method: "DELETE",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          credentials: "include",
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || "Không thể thu hồi lời mời");
+      }
+      showToast(
+        `Đã thu hồi lời mời của "${member.user_name || member.email}".`,
+        "info",
+      );
+      await fetchMembers();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Có lỗi xảy ra khi thu hồi lời mời.",
+        "error",
+      );
+    } finally {
+      setRemovingId(null);
+    }
+  };
+
   const handleRemoveMember = async (member) => {
     if (member.is_owner) {
       showToast("Không thể xóa chủ nhiệm đề tài khỏi dự án.", "error");
@@ -144,14 +222,14 @@ const ProjectMemberModal = ({
     try {
       setRemovingId(member.user_id);
       const res = await fetch(
-        `http://localhost:8080/api/projects/${project.id}/members/${member.user_id}`,
+        `${API_BASE}/api/projects/${project.id}/members/${member.user_id}`,
         {
           method: "DELETE",
           headers: {
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
           },
-          credentials: "include"
-        }
+          credentials: "include",
+        },
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -225,43 +303,56 @@ const ProjectMemberModal = ({
             <div className="member-add-card">
               <div className="member-add-heading">
                 <span className="member-add-title">
-                  <span className="material-symbols-outlined member-add-icon">person_add</span>
-                  Thêm thành viên vào nhóm
+                  <span className="material-symbols-outlined member-add-icon">mail</span>
+                  Mời thành viên tham gia dự án
                 </span>
                 <span className="member-add-help">
-                  Nhập email của người dùng đã có tài khoản
+                  Người được mời phải chấp nhận mới được thêm vào dự án
                 </span>
               </div>
 
-              <form onSubmit={handleAddMember} className="member-add-form">
-                <div className="member-email-wrap">
-                  <span className="material-symbols-outlined member-email-icon">
-                    mail
+              {!isProjectActive ? (
+                <div className="member-invite-locked">
+                  <span className="material-symbols-outlined">lock</span>
+                  <span>
+                    Dự án hiện không ở trạng thái Đang tiến hành nên tạm khóa gửi lời mời mới.
                   </span>
-                  <input
-      type="email"
-      value={emailInput}
-      onChange={(e) => setEmailInput(e.target.value)}
-      placeholder="VD: nguyen.van.a@university.edu.vn"
-      className="member-email-input"
-    />
                 </div>
-                <button
-      type="submit"
-      disabled={isAdding || !emailInput.trim()}
-      className="member-add-button"
-    >
-                  {isAdding ? <>
-                      <span className="material-symbols-outlined member-loading-symbol">
-                        progress_activity
-                      </span>
-                      <span>Đang thêm...</span>
-                    </> : <>
-                      <span className="material-symbols-outlined member-add-symbol">add</span>
-                      <span>Thêm</span>
-                    </>}
-                </button>
-              </form>
+              ) : (
+                <form onSubmit={handleAddMember} className="member-add-form">
+                  <div className="member-email-wrap">
+                    <span className="material-symbols-outlined member-email-icon">
+                      mail
+                    </span>
+                    <input
+                      type="email"
+                      value={emailInput}
+                      onChange={(e) => setEmailInput(e.target.value)}
+                      placeholder="VD: nguyen.van.a@university.edu.vn"
+                      className="member-email-input"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={isAdding || !emailInput.trim()}
+                    className="member-add-button"
+                  >
+                    {isAdding ? (
+                      <>
+                        <span className="material-symbols-outlined member-loading-symbol">
+                          progress_activity
+                        </span>
+                        <span>Đang gửi...</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="material-symbols-outlined member-add-symbol">send</span>
+                        <span>Gửi lời mời</span>
+                      </>
+                    )}
+                  </button>
+                </form>
+              )}
 
               {addError && <div className="member-add-error">
                   <span className="material-symbols-outlined">error</span>
@@ -271,7 +362,7 @@ const ProjectMemberModal = ({
           ) : (
             <div className="member-add-card">
               <span className="member-add-help">
-                Chỉ Chủ nhiệm đề tài mới có quyền thêm hoặc xóa thành viên khác khỏi dự án.
+                Chỉ Chủ nhiệm đề tài mới có quyền gửi lời mời hoặc xóa thành viên khác khỏi dự án.
               </span>
             </div>
           )}
@@ -282,10 +373,10 @@ const ProjectMemberModal = ({
           <div>
             <div className="member-list-heading">
               <h4 className="member-list-title">
-                Danh sách thành viên ({members.length})
+                Danh sách thành viên ({activeMembers.length})
               </h4>
               <span className="member-list-help">
-                Tất cả thành viên có quyền truy cập đề tài
+                Tất cả thành viên đã tham gia và có quyền truy cập đề tài
               </span>
             </div>
 
@@ -296,10 +387,10 @@ const ProjectMemberModal = ({
                 <p className="member-loading-text">Đang tải danh sách thành viên...</p>
               </div> : errorMsg ? <div className="member-state-error">
                 {errorMsg}
-              </div> : members.length === 0 ? <div className="member-state-empty">
+              </div> : activeMembers.length === 0 ? <div className="member-state-empty">
                 Chưa có thành viên nào trong đề tài.
               </div> : <div className="member-list">
-                {members.map((m) => {
+                {activeMembers.map((m) => {
     const memberColor = getMemberColor(m.user_id, memberColorMap);
     const displayName = getMemberDisplayName(m, memberDisplayNameMap, m.user_name);
     const initial = getMemberInitials(displayName || m.user_name);
@@ -384,6 +475,71 @@ const ProjectMemberModal = ({
   })}
               </div>}
           </div>
+
+          {/* Danh sách lời mời đang chờ phản hồi (chỉ hiển thị với Chủ nhiệm đề tài) */}
+          {isProjectOwner && !loading && !errorMsg && invitedMembers.length > 0 && (
+            <div>
+              <div className="member-list-heading">
+                <h4 className="member-list-title">
+                  Lời mời đang chờ phản hồi ({invitedMembers.length})
+                </h4>
+                <span className="member-list-help">
+                  Chưa có quyền truy cập cho tới khi người nhận chấp nhận
+                </span>
+              </div>
+              <div className="member-list member-invited-list">
+                {invitedMembers.map((inv) => {
+                  const invInitial = getMemberInitials(inv.user_name || inv.email);
+                  return (
+                    <div key={inv.id || inv.user_id} className="member-row">
+                      <div className="member-person">
+                        {inv.avatar_url ? (
+                          <img
+                            src={inv.avatar_url}
+                            alt={inv.user_name}
+                            className="member-avatar"
+                          />
+                        ) : (
+                          <div className="member-avatar member-avatar-fallback member-avatar-invited">
+                            {invInitial}
+                          </div>
+                        )}
+                        <div className="member-info">
+                          <div className="member-name-line">
+                            <span className="member-name">
+                              {inv.user_name || inv.email}
+                            </span>
+                            <span className="member-invited-badge">
+                              Chờ phản hồi
+                            </span>
+                          </div>
+                          <div className="member-contact">
+                            <span className="member-email">{inv.email}</span>
+                            {inv.joined_at && (
+                              <>
+                                <span className="member-dot">•</span>
+                                <span className="member-joined">
+                                  Đã mời: {inv.joined_at}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleCancelInvitation(inv)}
+                        disabled={removingId === inv.user_id}
+                        className="member-revoke-btn"
+                      >
+                        {removingId === inv.user_id ? "Đang hủy..." : "Thu hồi"}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {

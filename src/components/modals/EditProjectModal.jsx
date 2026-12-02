@@ -124,8 +124,8 @@ const EditProjectModal = ({
     const finalCategory = isCustomCategory
       ? customCategory.replace(/\s+/g, " ").trim()
       : category;
-    if (isCustomCategory && (finalCategory.length < 2 || finalCategory.length > 120)) {
-      setErrorMsg("Tên lĩnh vực nghiên cứu mới phải có từ 2 đến 120 ký tự.");
+    if (isCustomCategory && (finalCategory.length < 2 || finalCategory.length > 100)) {
+      setErrorMsg("Tên lĩnh vực nghiên cứu mới phải có từ 2 đến 100 ký tự.");
       return;
     }
 

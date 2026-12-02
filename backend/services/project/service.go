@@ -22,17 +22,20 @@ var (
 	ErrUnauthorized       = errors.New("bạn không có quyền truy cập dự án này")
 	ErrOwnerOnly          = errors.New("chỉ chủ nhiệm đề tài mới có quyền thực hiện thao tác này")
 	ErrNotFound           = errors.New("không tìm thấy dự án nghiên cứu")
-	ErrUserNotFound       = errors.New("không tìm thấy tài khoản với email này trong hệ thống")
-	ErrMemberExists       = errors.New("người dùng này đã là thành viên của dự án")
-	ErrMemberNotFound     = errors.New("thành viên không thuộc dự án hoặc đã rời dự án")
-	ErrCannotRemoveOwner  = errors.New("không thể xóa chủ nhiệm đề tài khỏi dự án")
-	ErrTargetUserInactive = errors.New("không thể thêm tài khoản đang bị khóa hoặc vô hiệu hóa vào dự án")
-	ErrCannotAddAdmin     = errors.New("không thể thêm tài khoản quản trị viên vào dự án nghiên cứu")
+	ErrUserNotFound        = errors.New("không tìm thấy tài khoản với email này trong hệ thống")
+	ErrMemberExists        = errors.New("người dùng này đã là thành viên chính thức của dự án")
+	ErrInvitationPending   = errors.New("đã gửi lời mời cho người dùng này, đang chờ phản hồi")
+	ErrInvitationNotFound  = errors.New("không tìm thấy lời mời tham gia dự án hoặc lời mời đã được xử lý")
+	ErrProjectNotActive    = errors.New("chỉ có thể mời thành viên khi dự án đang ở trạng thái Đang tiến hành")
+	ErrMemberNotFound      = errors.New("thành viên không thuộc dự án hoặc đã rời dự án")
+	ErrCannotRemoveOwner   = errors.New("không thể xóa chủ nhiệm đề tài khỏi dự án")
+	ErrTargetUserInactive  = errors.New("không thể mời tài khoản đang bị khóa hoặc vô hiệu hóa vào dự án")
+	ErrCannotAddAdmin      = errors.New("không thể mời tài khoản quản trị viên vào dự án nghiên cứu")
 	ErrInvalidCategory     = errors.New("lĩnh vực nghiên cứu không tồn tại")
-	ErrInvalidCategoryName = errors.New("tên lĩnh vực nghiên cứu phải có từ 2 đến 120 ký tự")
+	ErrInvalidCategoryName = errors.New("tên lĩnh vực nghiên cứu phải có từ 2 đến 100 ký tự")
 	ErrNewOwnerNotFound    = errors.New("không tìm thấy tài khoản chủ nhiệm mới trong hệ thống")
-	ErrNewOwnerInactive   = errors.New("không thể chuyển quyền chủ nhiệm cho tài khoản đang bị khóa hoặc vô hiệu hóa")
-	ErrNewOwnerAdmin      = errors.New("không thể chuyển quyền chủ nhiệm dự án cho tài khoản quản trị viên")
+	ErrNewOwnerInactive    = errors.New("không thể chuyển quyền chủ nhiệm cho tài khoản đang bị khóa hoặc vô hiệu hóa")
+	ErrNewOwnerAdmin       = errors.New("không thể chuyển quyền chủ nhiệm dự án cho tài khoản quản trị viên")
 )
 
 type Service interface {
@@ -42,9 +45,12 @@ type Service interface {
 	UpdateProject(ctx context.Context, userID uint, projectID uint, req projectmodel.UpdateProjectRequest) (*projectmodel.ProjectResponse, error)
 	DeleteProject(ctx context.Context, userID uint, projectID uint) (*projectmodel.ProjectResponse, error)
 	GetCategories(ctx context.Context) ([]categorymodel.Category, error)
-	GetProjectMembers(ctx context.Context, currentUserID uint, projectID uint) ([]projectmodel.ProjectMemberResponse, error)
+	GetProjectMembers(ctx context.Context, currentUserID uint, projectID uint, includeInvited bool) ([]projectmodel.ProjectMemberResponse, error)
 	AddProjectMember(ctx context.Context, currentUserID uint, projectID uint, req projectmodel.AddMemberRequest) (*projectmodel.ProjectMemberResponse, error)
 	RemoveProjectMember(ctx context.Context, currentUserID uint, projectID uint, targetUserID uint) error
+	GetMyInvitations(ctx context.Context, currentUserID uint) ([]projectmodel.ProjectInvitationResponse, error)
+	AcceptInvitation(ctx context.Context, currentUserID uint, projectID uint) (*projectmodel.ProjectResponse, error)
+	DeclineInvitation(ctx context.Context, currentUserID uint, projectID uint) error
 }
 
 type service struct {
@@ -65,7 +71,7 @@ func NewService(projectRepo projectrepo.Repository, catRepo categoryrepo.Reposit
 
 func (s *service) CreateProject(ctx context.Context, userID uint, req projectmodel.CreateProjectRequest) (*projectmodel.ProjectResponse, error) {
 	name := strings.TrimSpace(req.Name)
-	if len(name) < 3 || len(name) > 200 {
+	if runeLen := len([]rune(name)); runeLen < 3 || runeLen > 200 {
 		return nil, ErrInvalidInput
 	}
 
@@ -82,7 +88,7 @@ func (s *service) CreateProject(ctx context.Context, userID uint, req projectmod
 		catName := strings.Join(strings.Fields(strings.TrimSpace(req.Category)), " ")
 		if catName == "" {
 			catName = "Trí tuệ nhân tạo (AI)"
-		} else if runeLen := len([]rune(catName)); runeLen < 2 || runeLen > 120 {
+		} else if runeLen := len([]rune(catName)); runeLen < 2 || runeLen > 100 {
 			return nil, ErrInvalidCategoryName
 		}
 		cat, err := s.catRepo.FindOrCreateByName(ctx, catName)
@@ -272,7 +278,7 @@ func (s *service) UpdateProject(ctx context.Context, userID uint, projectID uint
 	updates := make(map[string]interface{})
 	if strings.TrimSpace(req.Name) != "" {
 		name := strings.TrimSpace(req.Name)
-		if len(name) < 3 || len(name) > 200 {
+		if runeLen := len([]rune(name)); runeLen < 3 || runeLen > 200 {
 			return nil, ErrInvalidInput
 		}
 		updates["project_name"] = name
@@ -294,7 +300,7 @@ func (s *service) UpdateProject(ctx context.Context, userID uint, projectID uint
 		updates["category_id"] = req.CategoryID
 	} else if strings.TrimSpace(req.Category) != "" {
 		catName := strings.Join(strings.Fields(strings.TrimSpace(req.Category)), " ")
-		if runeLen := len([]rune(catName)); runeLen < 2 || runeLen > 120 {
+		if runeLen := len([]rune(catName)); runeLen < 2 || runeLen > 100 {
 			return nil, ErrInvalidCategoryName
 		}
 		cat, err := s.catRepo.FindOrCreateByName(ctx, catName)
@@ -365,12 +371,20 @@ func (s *service) GetCategories(ctx context.Context) ([]categorymodel.Category, 
 	return s.catRepo.FindAll(ctx)
 }
 
-func (s *service) GetProjectMembers(ctx context.Context, currentUserID uint, projectID uint) ([]projectmodel.ProjectMemberResponse, error) {
+func (s *service) GetProjectMembers(ctx context.Context, currentUserID uint, projectID uint, includeInvited bool) ([]projectmodel.ProjectMemberResponse, error) {
 	if _, err := s.requireProjectMembership(ctx, projectID, currentUserID); err != nil {
 		return nil, err
 	}
 
-	members, err := s.projectRepo.ListMembers(ctx, projectID)
+	var (
+		members []projectmodel.ProjectMemberResponse
+		err     error
+	)
+	if includeInvited {
+		members, err = s.projectRepo.ListMembersWithInvited(ctx, projectID)
+	} else {
+		members, err = s.projectRepo.ListMembers(ctx, projectID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -380,11 +394,20 @@ func (s *service) GetProjectMembers(ctx context.Context, currentUserID uint, pro
 	return members, nil
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Gửi lời mời tham gia dự án (trạng thái INVITED) thay vì thêm thẳng
+// - Cách hoạt động : Xác nhận Owner và dự án đang ACTIVE, kiểm tra tài khoản hợp lệ
+//                    không phải Admin, lưu bản ghi INVITED để người nhận tự Chấp nhận/Từ chối
+// - Lưu ý          : Người đang INVITED chưa xuất hiện trong danh sách thành viên chính thức
+// --------------------------------------------------------------------------
 func (s *service) AddProjectMember(ctx context.Context, currentUserID uint, projectID uint, req projectmodel.AddMemberRequest) (*projectmodel.ProjectMemberResponse, error) {
-	// Chỉ Chủ nhiệm đề tài mới có quyền mời/thêm thành viên mới
+	// Chỉ Chủ nhiệm đề tài mới có quyền mời thành viên mới
 	proj, err := s.requireProjectOwner(ctx, projectID, currentUserID)
 	if err != nil {
 		return nil, err
+	}
+	if !strings.EqualFold(strings.TrimSpace(proj.Status), projectmodel.StatusActive) {
+		return nil, ErrProjectNotActive
 	}
 
 	var targetUser *usermodel.User
@@ -396,7 +419,7 @@ func (s *service) AddProjectMember(ctx context.Context, currentUserID uint, proj
 	} else {
 		email := strings.ToLower(strings.TrimSpace(req.Email))
 		if email == "" {
-			return nil, errors.New("vui lòng cung cấp email của thành viên cần thêm")
+			return nil, errors.New("vui lòng cung cấp email của thành viên cần mời")
 		}
 		targetUser, err = s.userRepo.FindByEmail(ctx, email)
 		if err != nil {
@@ -404,12 +427,12 @@ func (s *service) AddProjectMember(ctx context.Context, currentUserID uint, proj
 		}
 	}
 
-	// Chỉ cho phép thêm tài khoản đang hoạt động (ACTIVE)
+	// Chỉ cho phép mời tài khoản đang hoạt động (ACTIVE)
 	if !strings.EqualFold(strings.TrimSpace(targetUser.Status), usermodel.StatusActive) {
 		return nil, ErrTargetUserInactive
 	}
 
-	// Bảo mật tuyệt đối: không cho phép thêm tài khoản Admin vào dự án nghiên cứu
+	// Bảo mật tuyệt đối: không cho phép mời tài khoản Admin vào dự án nghiên cứu
 	if targetRole, roleErr := s.roleRepo.FindByID(ctx, targetUser.Role_id); roleErr == nil {
 		if strings.EqualFold(strings.TrimSpace(targetRole.Name), "Admin") {
 			return nil, ErrCannotAddAdmin
@@ -420,9 +443,12 @@ func (s *service) AddProjectMember(ctx context.Context, currentUserID uint, proj
 		return nil, ErrMemberExists
 	}
 
-	if err := s.projectRepo.AddMember(ctx, projectID, targetUser.Id); err != nil {
+	if err := s.projectRepo.InviteMember(ctx, projectID, targetUser.Id); err != nil {
 		if errors.Is(err, projectrepo.ErrMemberExists) {
 			return nil, ErrMemberExists
+		}
+		if errors.Is(err, projectrepo.ErrInvitationPending) {
+			return nil, ErrInvitationPending
 		}
 		return nil, err
 	}
@@ -455,6 +481,39 @@ func (s *service) RemoveProjectMember(ctx context.Context, currentUserID uint, p
 		}
 		if errors.Is(err, projectrepo.ErrProjectNotFound) {
 			return ErrNotFound
+		}
+		return err
+	}
+	return nil
+}
+
+func (s *service) GetMyInvitations(ctx context.Context, currentUserID uint) ([]projectmodel.ProjectInvitationResponse, error) {
+	return s.projectRepo.ListUserInvitations(ctx, currentUserID)
+}
+
+func (s *service) AcceptInvitation(ctx context.Context, currentUserID uint, projectID uint) (*projectmodel.ProjectResponse, error) {
+	if err := s.projectRepo.AcceptInvitation(ctx, projectID, currentUserID); err != nil {
+		if errors.Is(err, projectrepo.ErrProjectNotFound) {
+			return nil, ErrNotFound
+		}
+		if errors.Is(err, projectrepo.ErrInvitationNotFound) {
+			return nil, ErrInvitationNotFound
+		}
+		return nil, err
+	}
+
+	res, err := s.projectRepo.FindByID(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	res.IsOwner = res.OwnerID == currentUserID
+	return res, nil
+}
+
+func (s *service) DeclineInvitation(ctx context.Context, currentUserID uint, projectID uint) error {
+	if err := s.projectRepo.DeclineInvitation(ctx, projectID, currentUserID); err != nil {
+		if errors.Is(err, projectrepo.ErrInvitationNotFound) {
+			return ErrInvitationNotFound
 		}
 		return err
 	}

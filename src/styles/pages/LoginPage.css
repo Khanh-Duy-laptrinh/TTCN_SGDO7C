@@ -413,8 +413,125 @@
   transition: background 150ms ease;
 }
 
-.login-submit-button:hover {
+.login-submit-button:hover:not(:disabled) {
   background: #432ec0;
+}
+
+.login-submit-button:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.login-inline-error {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: 0.65rem;
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.login-pwd-strength {
+  margin-top: 0.45rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.6875rem;
+  color: #64748b;
+}
+
+.login-pwd-strength-bars {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.25rem;
+}
+
+.login-pwd-strength-bars .bar {
+  height: 4px;
+  border-radius: 9999px;
+  background: #e2e8f0;
+  transition: background 150ms ease;
+}
+
+.login-pwd-strength.is-weak .bar.active {
+  background: #ef4444;
+}
+
+.login-pwd-strength.is-medium .bar.active {
+  background: #f59e0b;
+}
+
+.login-pwd-strength.is-strong .bar.active {
+  background: #10b981;
+}
+
+.login-forgot-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(25, 23, 53, 0.45);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.login-forgot-card {
+  width: 100%;
+  max-width: 420px;
+  background: #ffffff;
+  border-radius: 1rem;
+  border: 1px solid #e5e5f0;
+  box-shadow: 0 25px 50px -12px rgba(15, 23, 42, 0.28);
+  padding: 1.5rem;
+}
+
+.login-forgot-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.login-forgot-head h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.login-forgot-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: #eef2ff;
+  color: #5138d6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.login-forgot-body {
+  margin: 0 0 0.75rem;
+  font-size: 0.78rem;
+  line-height: 1.55;
+  color: #475569;
+}
+
+.login-forgot-steps {
+  margin: 0 0 1.25rem;
+  padding-left: 1.15rem;
+  font-size: 0.75rem;
+  line-height: 1.6;
+  color: #334155;
+  display: grid;
+  gap: 0.35rem;
 }
 
 .login-demo-box {

@@ -1,195 +1,253 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useApp } from "../../context/AppContext";
-import { formatCitation } from "../../utils/academic";
+import {
+  formatAcademicCitation,
+  formatInTextCitation,
+  normalizeDocumentRecord,
+} from "../../utils/academic";
 import "./Modal.css";
 import "./CitationModal.css";
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Modal Chèn Trích dẫn Học thuật thật từ Reference Documents của Dự án
+// - Cách hoạt động : Đọc danh sách bài báo tham khảo từ editorBridgeState (được
+//                    ManuscriptEditorPage đăng ký khi mở bài), cho phép lọc nhanh và
+//                    chèn trực tiếp CitationNode vào đúng vị trí con trỏ TipTap
+// - Lưu ý          : Chỉ hiển thị tài liệu thuộc chính dự án đang soạn thảo
+// --------------------------------------------------------------------------
 const CitationModal = () => {
   const {
     citationModalOpen,
     setCitationModalOpen,
-    papers,
-    currentManuscript,
-    insertCitationToCurrentManuscript
+    editorBridgeState,
+    insertCitationFromModal,
   } = useApp();
-  const [format, setFormat] = useState("APA");
+
   const [searchTerm, setSearchTerm] = useState("");
-  const [selectedPaperId, setSelectedPaperId] = useState(papers[0]?.id || "");
+  const [selectedDocId, setSelectedDocId] = useState(0);
+
+  const normalizedRefs = useMemo(() => {
+    return (editorBridgeState?.projectReferences || []).map((ref) =>
+      normalizeDocumentRecord({
+        ...(ref.document || ref),
+        in_system: true,
+        reference_id: ref.reference_id,
+      }),
+    );
+  }, [editorBridgeState?.projectReferences]);
+
+  useEffect(() => {
+    if (!citationModalOpen) return;
+    setSearchTerm("");
+    const firstId = normalizedRefs[0]?.researchDocumentId || Number(normalizedRefs[0]?.id || 0);
+    setSelectedDocId(firstId || 0);
+  }, [citationModalOpen, normalizedRefs]);
+
   if (!citationModalOpen) return null;
-  const filteredPapers = papers.filter((p) => {
+
+  const style = editorBridgeState?.citationStyle || "IEEE";
+  const citedSet = new Set(
+    (editorBridgeState?.citedDocIds || []).map((id) => Number(id)),
+  );
+
+  const filteredPapers = normalizedRefs.filter((p) => {
     if (!searchTerm.trim()) return true;
     const term = searchTerm.toLowerCase();
-    return p.title.toLowerCase().includes(term) || p.doi.toLowerCase().includes(term) || p.authors.some((a) => a.name.toLowerCase().includes(term));
+    const authorsText = (p.authors || []).map((a) => a.name).join(" ").toLowerCase();
+    return (
+      String(p.title || "").toLowerCase().includes(term) ||
+      String(p.doi || "").toLowerCase().includes(term) ||
+      String(p.venue || "").toLowerCase().includes(term) ||
+      authorsText.includes(term)
+    );
   });
-  const selectedPaper = papers.find((p) => p.id === selectedPaperId) || papers[0];
-  const firstAuthor = selectedPaper ? selectedPaper.authors[0]?.name.split(" ").slice(-1)[0] + " et al." : "Author et al.";
-  const citationPreview = selectedPaper ? formatCitation(firstAuthor, selectedPaper.year, 1, format) : "";
+
+  const selectedPaper =
+    filteredPapers.find(
+      (p) => Number(p.researchDocumentId || p.id) === Number(selectedDocId),
+    ) ||
+    normalizedRefs.find(
+      (p) => Number(p.researchDocumentId || p.id) === Number(selectedDocId),
+    ) ||
+    filteredPapers[0] ||
+    null;
+
+  const existingIndex = selectedPaper
+    ? (editorBridgeState?.citedDocIds || []).indexOf(
+        Number(selectedPaper.researchDocumentId || selectedPaper.id),
+      )
+    : -1;
+  const previewNum =
+    existingIndex >= 0
+      ? existingIndex + 1
+      : (editorBridgeState?.citedDocIds || []).length + 1;
+  const inlinePreview = selectedPaper
+    ? formatInTextCitation(selectedPaper, previewNum, style)
+    : "";
+  const fullPreview = selectedPaper
+    ? formatAcademicCitation(selectedPaper, style, previewNum)
+    : "";
+
   const handleConfirm = () => {
-    if (selectedPaper) {
-      insertCitationToCurrentManuscript(citationPreview, selectedPaper.id);
-      setCitationModalOpen(false);
-    }
+    if (!selectedPaper) return;
+    insertCitationFromModal(selectedPaper);
+    setCitationModalOpen(false);
   };
-  return <div
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="modal-citation-header"
-    className="modal-overlay"
-  >
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-citation-header"
+      className="modal-overlay"
+    >
       <div className="modal-card modal-card-xl member-modal-card">
-        {
-    /* Modal Header */
-  }
         <div className="modal-header">
           <div className="modal-header-copy modal-header-copy-md">
             <div className="modal-header-icon modal-header-icon-md">
-              <span className="material-symbols-outlined modal-header-icon-symbol">format_quote</span>
+              <span className="material-symbols-outlined modal-header-icon-symbol">
+                format_quote
+              </span>
             </div>
             <div>
               <h3 id="modal-citation-header" className="modal-title">
-                Chèn trích dẫn học thuật
+                Chèn trích dẫn từ Tài liệu Dự án
               </h3>
               <p className="modal-subtitle">
-                Dự án: <strong>{currentManuscript.projectName}</strong>
+                Dự án: <strong>{editorBridgeState?.projectName || "Dự án nghiên cứu"}</strong> • Chuẩn:{" "}
+                <strong>{style === "APA" ? "APA 7th" : "IEEE"}</strong>
               </p>
             </div>
           </div>
           <button
-    type="button"
-    onClick={() => setCitationModalOpen(false)}
-    className="modal-close"
-    aria-label="Đóng"
-  >
-            <span className="material-symbols-outlined modal-close-symbol">close</span>
+            type="button"
+            onClick={() => setCitationModalOpen(false)}
+            className="modal-close"
+            aria-label="Đóng"
+          >
+            <span className="material-symbols-outlined modal-close-symbol">
+              close
+            </span>
           </button>
         </div>
 
-        {
-    /* Modal Body */
-  }
         <div className="member-modal-content">
-          {
-    /* Format Selector Toggle */
-  }
-          <div className="citation-format-row">
-            <div className="citation-format-copy">
-              <span className="citation-format-title">Kiểu trích dẫn</span>
-              <span className="citation-format-help">Định dạng hiển thị tại vị trí trỏ chuột</span>
-            </div>
-            <div className="citation-format-toggle">
-              <button
-    type="button"
-    onClick={() => setFormat("APA")}
-    className={`citation-format-btn ${format === "APA" ? "citation-format-btn-active" : "citation-format-btn-inactive"}`}
-  >
-                APA <span className="citation-format-detail">(Tác giả, Năm)</span>
-              </button>
-              <button
-    type="button"
-    onClick={() => setFormat("IEEE")}
-    className={`citation-format-btn ${format === "IEEE" ? "citation-format-btn-active" : "citation-format-btn-inactive"}`}
-  >
-                IEEE <span className="citation-format-detail">[Số thứ tự]</span>
-              </button>
-            </div>
-          </div>
-
-          {
-    /* Search Filter Input */
-  }
           <div className="citation-search-wrap">
             <span className="citation-search-icon">
               <span className="material-symbols-outlined">search</span>
             </span>
             <input
-    type="text"
-    value={searchTerm}
-    onChange={(e) => setSearchTerm(e.target.value)}
-    placeholder="Tìm theo tiêu đề bài báo, tác giả hoặc DOI..."
-    aria-label="Tìm kiếm bài báo để trích dẫn"
-    className="citation-search-input"
-  />
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Tìm theo tiêu đề bài báo, tác giả, tạp chí hoặc DOI..."
+              aria-label="Tìm kiếm bài báo để trích dẫn"
+              className="citation-search-input"
+            />
           </div>
 
-          {
-    /* Papers List */
-  }
           <div className="citation-papers">
             <div className="citation-papers-heading">
-              <span>Tài liệu trong dự án ({filteredPapers.length} bài báo)</span>
-              <span className="citation-papers-help">Nhấp để chọn bài cần trích dẫn</span>
+              <span>Tài liệu đã lưu trong dự án ({filteredPapers.length} bài)</span>
+              <span className="citation-papers-help">Chọn 1 bài để chèn tại vị trí con trỏ</span>
             </div>
 
-            <div className="citation-list">
-              {filteredPapers.map((paper, idx) => {
-    const isSelected = paper.id === selectedPaperId;
-    const isAlreadyCited = currentManuscript.citedPaperIds.includes(paper.id);
-    return <label
-      key={paper.id}
-      onClick={() => setSelectedPaperId(paper.id)}
-      className={`citation-paper ${isSelected ? "citation-paper-selected" : "citation-paper-unselected"}`}
-    >
-                    <input
-      type="radio"
-      name="selected_paper_citation"
-      checked={isSelected}
-      onChange={() => setSelectedPaperId(paper.id)}
-      className="citation-radio"
-    />
-                    <div className="citation-paper-content">
-                      <div className="citation-paper-head">
-                        <span className="citation-paper-title">
-                          {paper.title}
-                        </span>
-                        {isAlreadyCited ? <span className="citation-paper-tag citation-paper-cited">
-                            Đã có trong bài [{idx + 1}]
-                          </span> : <span className="citation-paper-tag citation-paper-new">
-                            Chưa chèn
-                          </span>}
+            {normalizedRefs.length === 0 ? (
+              <div style={{ padding: "1.5rem", textAlign: "center", fontSize: "12px", color: "#64748b" }}>
+                Dự án này chưa lưu tài liệu tham khảo nào. Hãy vào <strong>Tìm kiếm &amp; Học liệu</strong> để lưu bài báo vào dự án trước!
+              </div>
+            ) : (
+              <div className="citation-list">
+                {filteredPapers.map((paper) => {
+                  const docId = Number(paper.researchDocumentId || paper.id);
+                  const isSelected =
+                    Number(selectedPaper?.researchDocumentId || selectedPaper?.id) === docId;
+                  const citedIdx = (editorBridgeState?.citedDocIds || []).indexOf(docId);
+                  const isAlreadyCited = citedSet.has(docId);
+
+                  return (
+                    <label
+                      key={docId}
+                      onClick={() => setSelectedDocId(docId)}
+                      className={`citation-paper ${isSelected ? "citation-paper-selected" : "citation-paper-unselected"}`}
+                    >
+                      <input
+                        type="radio"
+                        name="selected_paper_citation"
+                        checked={isSelected}
+                        onChange={() => setSelectedDocId(docId)}
+                        className="citation-radio"
+                      />
+                      <div className="citation-paper-content">
+                        <div className="citation-paper-head">
+                          <span className="citation-paper-title">{paper.title}</span>
+                          {isAlreadyCited ? (
+                            <span className="citation-paper-tag citation-paper-cited">
+                              {style === "IEEE" && citedIdx >= 0
+                                ? `Đã trích dẫn [${citedIdx + 1}]`
+                                : "Đã trích dẫn"}
+                            </span>
+                          ) : (
+                            <span className="citation-paper-tag citation-paper-new">
+                              Chưa chèn
+                            </span>
+                          )}
+                        </div>
+                        <p className="citation-paper-meta">
+                          {(paper.authors || []).map((a) => a.name).join(", ") || "Tác giả"}{" "}
+                          {paper.year ? `(${paper.year})` : ""}
+                          {paper.venue ? ` • ${paper.venue}` : ""}
+                          {paper.doi ? (
+                            <>
+                              {" "}
+                              • <span className="citation-paper-doi">{paper.doi}</span>
+                            </>
+                          ) : null}
+                        </p>
                       </div>
-                      <p className="citation-paper-meta">
-                        {paper.authors.map((a) => a.name).join(", ")} ({paper.year}) •{" "}
-                        <span className="citation-paper-doi">{paper.doi}</span>
-                      </p>
-                    </div>
-                  </label>;
-  })}
-            </div>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          {
-    /* Live Preview Bar */
-  }
-          <div className="citation-preview">
-            <span className="citation-preview-label">Mẫu trích dẫn sẽ chèn vào văn bản:</span>
-            <span className="citation-preview-value">
-              {citationPreview}
-            </span>
-          </div>
+          {selectedPaper && (
+            <div className="citation-preview" style={{ flexDirection: "column", alignItems: "flex-start", gap: "4px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <span className="citation-preview-label">Nhãn chèn vào văn bản:</span>
+                <span className="citation-preview-value">{inlinePreview}</span>
+              </div>
+              <div style={{ fontSize: "11px", color: "#475569", lineHeight: 1.4 }}>
+                {fullPreview}
+              </div>
+            </div>
+          )}
         </div>
 
-        {
-    /* Modal Footer */
-  }
         <div className="citation-modal-footer">
           <button
-    type="button"
-    onClick={() => setCitationModalOpen(false)}
-    className="modal-btn modal-btn-secondary"
-  >
+            type="button"
+            onClick={() => setCitationModalOpen(false)}
+            className="modal-btn modal-btn-secondary"
+          >
             Hủy
           </button>
           <button
-    type="button"
-    onClick={handleConfirm}
-    className="modal-btn modal-btn-primary"
-  >
-            <span className="material-symbols-outlined citation-confirm-symbol">format_quote</span>
+            type="button"
+            disabled={!selectedPaper}
+            onClick={handleConfirm}
+            className="modal-btn modal-btn-primary"
+          >
+            <span className="material-symbols-outlined citation-confirm-symbol">
+              format_quote
+            </span>
             <span>Chèn trích dẫn</span>
           </button>
         </div>
       </div>
-    </div>;
+    </div>
+  );
 };
-export {
-  CitationModal
-};
+
+export { CitationModal };

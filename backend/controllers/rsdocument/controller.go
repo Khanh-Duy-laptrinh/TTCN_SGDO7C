@@ -153,10 +153,18 @@ func (c *Controller) SaveReferenceToProject(ctx *gin.Context) {
 
 	res, alreadyExists, err := c.service.SaveReferenceToProject(ctx.Request.Context(), userID, req)
 	if err != nil {
+		if errors.Is(err, sv.ErrProjectNotFound) {
+			ctx.JSON(http.StatusNotFound, gin.H{"message": err.Error()})
+			return
+		}
 		if errors.Is(err, sv.ErrUnauthorizedProject) {
 			ctx.JSON(http.StatusForbidden, gin.H{
 				"message": "Bạn không có quyền thêm tài liệu vào dự án này",
 			})
+			return
+		}
+		if errors.Is(err, sv.ErrProjectNotActive) {
+			ctx.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 			return
 		}
 		ctx.JSON(http.StatusInternalServerError, gin.H{
@@ -249,10 +257,18 @@ func (c *Controller) RemoveReferenceFromProject(ctx *gin.Context) {
 
 	err = c.service.RemoveReferenceFromProject(ctx.Request.Context(), userID, projectID, uint(docIDVal))
 	if err != nil {
+		if errors.Is(err, sv.ErrProjectNotFound) {
+			ctx.JSON(http.StatusNotFound, gin.H{"message": err.Error()})
+			return
+		}
 		if errors.Is(err, sv.ErrUnauthorizedProject) {
 			ctx.JSON(http.StatusForbidden, gin.H{
 				"message": "Bạn không có quyền xóa tài liệu khỏi dự án này",
 			})
+			return
+		}
+		if errors.Is(err, sv.ErrProjectNotActive) {
+			ctx.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 			return
 		}
 		ctx.JSON(http.StatusInternalServerError, gin.H{

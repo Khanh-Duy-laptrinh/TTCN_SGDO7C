@@ -73,7 +73,7 @@ export const CategorySelectorField = ({
             value={customCategory}
             onChange={(e) => onCustomCategoryChange(e.target.value)}
             placeholder="Nhập tên lĩnh vực mới (VD: Công nghệ Thực phẩm, Thủy văn học)..."
-            maxLength={120}
+            maxLength={100}
             disabled={disabled}
             autoFocus
             className="modal-input"

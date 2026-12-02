@@ -24,11 +24,13 @@ type Repository interface {
 	FindDocumentByID(ctx context.Context, id uint) (*rsdocumentmodel.Entity, error)
 	FindExistingDocument(ctx context.Context, openalexID, doi, arxivID, title string) (*rsdocumentmodel.Entity, error)
 	CreateDocument(ctx context.Context, doc *rsdocumentmodel.Entity) error
+	UpdateDocumentMetadata(ctx context.Context, id uint, updates map[string]interface{}) error
 	CheckReferenceExists(ctx context.Context, projectID uint, docID uint) (*rsdocumentmodel.ReferenceDocument, bool, error)
 	AddReference(ctx context.Context, projectID uint, docID uint) (*rsdocumentmodel.ReferenceDocument, error)
 	GetProjectReferences(ctx context.Context, projectID uint) ([]rsdocumentmodel.ReferenceDocumentResponse, error)
 	GetUserProjectTagsForDocuments(ctx context.Context, userID uint, docIDs []uint) (map[uint][]rsdocumentmodel.ProjectTag, error)
 	RemoveReference(ctx context.Context, projectID uint, docID uint) error
+	NormalizeLegacyAuthors(ctx context.Context) error
 }
 
 type ExternalAPIRepository interface {
@@ -371,7 +373,7 @@ func (r *externalRepository) FetchFromOpenAlex(
 		params.Set("filter", strings.Join(filterParts, ","))
 	}
 
-	params.Set("select", "id,doi,title,authorships,abstract_inverted_index,publication_year,primary_location,best_oa_location,cited_by_count,open_access")
+	params.Set("select", "id,doi,title,type,language,authorships,abstract_inverted_index,publication_year,biblio,primary_location,best_oa_location,cited_by_count,open_access")
 	if r.mailto != "" {
 		params.Set("mailto", r.mailto)
 	}
@@ -487,7 +489,7 @@ func buildSQLClauseForRule(rule rsdocumentmodel.QueryRule) (string, []interface{
 func (r *repository) FindByKey(ctx context.Context, userID uint, filter rsdocumentmodel.DocumentFilter) ([]rsdocumentmodel.EntitySearchResult, error) {
 	query := r.db.WithContext(ctx).
 		Table("research_document AS rd").
-		Select("rd.id, rd.source, rd.openalex_id, rd.arxiv_id, rd.title, rd.authors, rd.abstract, rd.publication_year, rd.venue, rd.doi, rd.citation_count, rd.is_open_access, rd.oa_status, rd.open_access_url, rd.document_url, rd.file_url")
+		Select("rd.id, rd.source, rd.openalex_id, rd.arxiv_id, rd.title, rd.authors, rd.abstract, rd.publication_year, rd.venue, rd.volume, rd.issue, rd.first_page, rd.last_page, rd.publisher, rd.issn, rd.language, rd.document_type, rd.doi, rd.citation_count, rd.is_open_access, rd.oa_status, rd.open_access_url, rd.document_url, rd.file_url")
 
 	scope := strings.ToLower(strings.TrimSpace(filter.Scope))
 	if scope == "project" {
@@ -622,10 +624,18 @@ func (r *repository) FindByKey(ctx context.Context, userID uint, filter rsdocume
 			Abstract:        strings.TrimSpace(row.Abstract),
 			PublicationYear: row.PublicationYear,
 			Venue:           strings.TrimSpace(row.Venue),
+			Volume:          strings.TrimSpace(row.Volume),
+			Issue:           strings.TrimSpace(row.Issue),
+			FirstPage:       strings.TrimSpace(row.FirstPage),
+			LastPage:        strings.TrimSpace(row.LastPage),
+			Publisher:       strings.TrimSpace(row.Publisher),
+			ISSN:            strings.TrimSpace(row.ISSN),
+			Language:        strings.TrimSpace(row.Language),
 			DOI:             rsdocumentmodel.NormalizeDOI(row.DOI),
 			CitationCount:   row.CitationCount,
 			IsOpenAccess:    row.IsOpenAccess,
 			OAStatus:        strings.TrimSpace(row.OAStatus),
+			DocumentType:    strings.TrimSpace(row.DocumentType),
 			OpenAccessURL:   strings.TrimSpace(row.OpenAccessURL),
 			DocumentURL:     docURL,
 			FileURL:         cleanFileURL,
@@ -768,6 +778,13 @@ func (r *repository) CreateDocument(ctx context.Context, doc *rsdocumentmodel.En
 	return r.db.WithContext(ctx).Create(doc).Error
 }
 
+func (r *repository) UpdateDocumentMetadata(ctx context.Context, id uint, updates map[string]interface{}) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	return r.db.WithContext(ctx).Model(&rsdocumentmodel.Entity{}).Where("id = ?", id).Updates(updates).Error
+}
+
 func (r *repository) CheckReferenceExists(ctx context.Context, projectID uint, docID uint) (*rsdocumentmodel.ReferenceDocument, bool, error) {
 	var ref rsdocumentmodel.ReferenceDocument
 	err := r.db.WithContext(ctx).
@@ -839,5 +856,43 @@ func (r *repository) RemoveReference(ctx context.Context, projectID uint, docID 
 	return r.db.WithContext(ctx).
 		Where("project_id = ? AND research_document_id = ?", projectID, docID).
 		Delete(&rsdocumentmodel.ReferenceDocument{}).Error
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Chuẩn hóa một lần các bản ghi research_document.authors dạng cũ
+// - Cách hoạt động : Quét các dòng có authors khác rỗng/khác '[]' nhưng chưa có cấu
+//                    trúc object đầy đủ (name, given_name, family_name), biến đổi qua
+//                    NormalizeAuthorsToJSON và cập nhật lại nếu chuỗi JSON thay đổi
+// - Lưu ý          : Chạy idempotent lúc khởi động router để đồng bộ dữ liệu legacy
+// --------------------------------------------------------------------------
+func (r *repository) NormalizeLegacyAuthors(ctx context.Context) error {
+	type authorRow struct {
+		ID      uint   `gorm:"column:id"`
+		Authors string `gorm:"column:authors"`
+	}
+	var rows []authorRow
+	if err := r.db.WithContext(ctx).
+		Table("research_document").
+		Select("id, COALESCE(CAST(authors AS CHAR), '') AS authors").
+		Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, row := range rows {
+		raw := strings.TrimSpace(row.Authors)
+		if raw == "" || raw == "[]" {
+			continue
+		}
+		if strings.Contains(raw, `"given_name"`) || strings.Contains(raw, `"family_name"`) {
+			continue
+		}
+		normalized := rsdocumentmodel.NormalizeAuthorsToJSON(raw)
+		if normalized != raw {
+			_ = r.db.WithContext(ctx).
+				Table("research_document").
+				Where("id = ?", row.ID).
+				Update("authors", normalized).Error
+		}
+	}
+	return nil
 }
 

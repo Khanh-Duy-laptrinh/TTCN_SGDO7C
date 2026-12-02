@@ -111,6 +111,7 @@ const PaperSearchPage = () => {
     removePaperFromProject,
     setAiOpen,
     setAiContext,
+    setAiScope,
     setAiSuggestions,
     sendAiMessage,
     showToast,
@@ -159,12 +160,18 @@ const PaperSearchPage = () => {
 
   useEffect(() => {
     setAiContext("Trung tâm Tìm kiếm & Học liệu Khoa học");
+    setAiScope({
+      projectId: null,
+      projectCode: "",
+      projectName: "",
+      paperId: null,
+    });
     setAiSuggestions([
-      "Tìm bài báo mới nhất về RAG trong y tế",
-      "Đề xuất các nghiên cứu nền tảng về Transformer",
-      "Tổng hợp ưu nhược điểm của các phương pháp đang tìm thấy",
+      "Hướng dẫn đặt truy vấn Boolean (AND/OR/NOT) tìm tài liệu hiệu quả",
+      "Cách đánh giá độ tin cậy của một bài báo khoa học trước khi trích dẫn",
+      "Tôi đang có nhiệm vụ nào gấp cần ưu tiên tìm tài liệu?",
     ]);
-  }, [setAiContext, setAiSuggestions]);
+  }, [setAiContext, setAiScope, setAiSuggestions]);
 
   // --------------------------------------------------------------------------
   // [CƠ CHẾ]: Gọi API GET /api/research với Query Builder Boolean + Scope + Refine Filters
@@ -1040,12 +1047,23 @@ const PaperSearchPage = () => {
                   0,
                   paper.authors.length - displayAuthors.length,
                 );
-                const removableProjectId =
+                const rawRemovableProjectId =
                   scope === "project" && filters.project_id
                     ? filters.project_id
                     : scope === "project" && paper.projects.length === 1
                       ? paper.projects[0].project_id
                       : "";
+                const removableProjectObj = projects.find(
+                  (p) => String(p.id) === String(rawRemovableProjectId),
+                );
+                // Chỉ cho phép gỡ nhanh khỏi dự án khi dự án đang ở trạng thái ACTIVE
+                const removableProjectId =
+                  rawRemovableProjectId &&
+                  (!removableProjectObj ||
+                    String(removableProjectObj.status || "").toUpperCase() ===
+                      "ACTIVE")
+                    ? rawRemovableProjectId
+                    : "";
 
                 return (
                   <article key={paper.id} className="paper-search-card">
@@ -1293,6 +1311,23 @@ const PaperSearchPage = () => {
                           setAiOpen(true);
                           sendAiMessage(
                             `Tóm tắt các phát hiện và đóng góp cốt lõi của bài báo "${paper.title}"`,
+                            {
+                              mode: "PAPER_SUMMARY",
+                              projectId: null,
+                              docId: paper.researchDocumentId || null,
+                              paperSnapshot: {
+                                id: paper.researchDocumentId || 0,
+                                title: paper.title || "",
+                                authors_text: (paper.authors || [])
+                                  .map((a) => (typeof a === "string" ? a : a?.name || ""))
+                                  .filter(Boolean)
+                                  .join(", "),
+                                publication_year: Number(paper.year) || 0,
+                                venue: paper.venue || "",
+                                doi: paper.doi || "",
+                                abstract: paper.abstract || "",
+                              },
+                            },
                           );
                         }}
                         className="paper-btn-ai"

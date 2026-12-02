@@ -35,11 +35,19 @@ type Entity struct {
 	Authors         string `json:"authors" gorm:"column:authors;type:json"`
 	Abstract        string `json:"abstract" gorm:"column:abstract;type:text"`
 	PublicationYear uint16 `json:"publication_year" gorm:"column:publication_year"`
-	Venue           string `json:"venue" gorm:"column:venue;size:500"`        // Tạp chí/hội nghị
+	Venue           string `json:"venue" gorm:"column:venue;size:500"` // Tạp chí/hội nghị
+	Volume          string `json:"volume" gorm:"column:volume;size:50"`
+	Issue           string `json:"issue" gorm:"column:issue;size:50"`
+	FirstPage       string `json:"first_page" gorm:"column:first_page;size:50"`
+	LastPage        string `json:"last_page" gorm:"column:last_page;size:50"`
+	Publisher       string `json:"publisher" gorm:"column:publisher;size:255"`
+	ISSN            string `json:"issn" gorm:"column:issn;size:50"`
+	Language        string `json:"language" gorm:"column:language;size:20"`
 	CitationCount   uint64 `json:"citation_count" gorm:"column:citation_count"` // Số lần trích dẫn
 
 	IsOpenAccess  bool   `json:"is_open_access" gorm:"column:is_open_access"` //Bài có toàn văn mở hay không
 	OAStatus      string `json:"oa_status" gorm:"column:oa_status;size:30"`      // Trạng thái OA (gold, green, hybrid, bronze, diamond, closed)
+	DocumentType  string `json:"document_type" gorm:"column:document_type;size:50"`
 	OpenAccessURL string `json:"open_access_url" gorm:"column:open_access_url;size:2048"`
 	DocumentURL   string `json:"document_url" gorm:"column:document_url;size:2048"` //Trang gốc
 	FileURL       string `json:"file_url" gorm:"column:file_url;size:2048"`         // Đường dẫn file pdf

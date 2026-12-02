@@ -52,3 +52,21 @@ type ProjectMemberResponse struct {
 	JoinedAt  string `json:"joined_at"`
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Dữ liệu lời mời tham gia dự án gửi tới người được mời (status = INVITED)
+// - Cách hoạt động : Hiển thị tên đề tài, mã PRJ, lĩnh vực và thông tin Chủ nhiệm mời
+// - Lưu ý          : Người dùng chỉ có quyền xem dữ liệu chi tiết dự án sau khi Chấp nhận
+// --------------------------------------------------------------------------
+type ProjectInvitationResponse struct {
+	ID          uint   `json:"id"`
+	ProjectID   uint   `json:"project_id"`
+	ProjectCode string `json:"project_code"`
+	ProjectName string `json:"project_name"`
+	Description string `json:"description"`
+	Category    string `json:"category"`
+	OwnerID     uint   `json:"owner_id"`
+	OwnerName   string `json:"owner_name"`
+	OwnerEmail  string `json:"owner_email"`
+	InvitedAt   string `json:"invited_at"`
+}
+

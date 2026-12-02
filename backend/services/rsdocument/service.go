@@ -5,19 +5,27 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	projectmodel "openresearch-backend/models/project"
 	rsd "openresearch-backend/models/rsdocument"
 	projectrepo "openresearch-backend/repo/project"
 	repo "openresearch-backend/repo/rsdocument"
 	"sort"
 	"strings"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 var (
 	ErrUnauthorizedProject = errors.New("bạn không có quyền truy cập hoặc chỉnh sửa tài liệu tham khảo của dự án này")
 	ErrProjectNotFound     = errors.New("không tìm thấy dự án nghiên cứu")
+	ErrProjectNotActive    = errors.New("chỉ có thể thêm hoặc gỡ tài liệu tham khảo khi dự án đang ở trạng thái Đang tiến hành (ACTIVE)")
 	ErrDocumentNotFound    = errors.New("không tìm thấy tài liệu khoa học trong hệ thống")
 )
+
+type DocumentIndexer interface {
+	EnqueueDocumentIndex(docID uint)
+}
 
 type Service interface {
 	SearchDocuments(ctx context.Context, userID uint, filter rsd.DocumentFilter) (*rsd.SearchDocumentsResponse, error)
@@ -25,16 +33,22 @@ type Service interface {
 	SaveReferenceToProject(ctx context.Context, userID uint, req rsd.SaveReferenceRequest) (*rsd.ReferenceDocumentResponse, bool, error)
 	GetProjectReferences(ctx context.Context, userID uint, projectID uint) ([]rsd.ReferenceDocumentResponse, error)
 	RemoveReferenceFromProject(ctx context.Context, userID uint, projectID uint, docID uint) error
+	SetDocumentIndexer(indexer DocumentIndexer)
 }
 
 type service struct {
 	repo        repo.Repository
 	external    repo.ExternalAPIRepository
 	projectRepo projectrepo.Repository
+	docIndexer  DocumentIndexer
 }
 
 func NewService(repo repo.Repository, external repo.ExternalAPIRepository, projectRepo projectrepo.Repository) Service {
 	return &service{repo: repo, external: external, projectRepo: projectRepo}
+}
+
+func (s *service) SetDocumentIndexer(indexer DocumentIndexer) {
+	s.docIndexer = indexer
 }
 
 func (s *service) FetchFromOpenAlex(ctx context.Context, filter rsd.DocumentFilter) (*rsd.OpenAlexResponse, error) {
@@ -81,8 +95,11 @@ func convertOpenAlexResults(works []rsd.WorkItem) []rsd.EntitySearchResult {
 			} else if len(authorship.RawAffiliationStrings) > 0 {
 				affil = strings.TrimSpace(authorship.RawAffiliationStrings[0])
 			}
+			given, family := rsd.SplitAuthorNameParts(name)
 			authorsList = append(authorsList, rsd.WorkAuthorInfo{
 				Name:        name,
+				GivenName:   given,
+				FamilyName:  family,
 				Affiliation: affil,
 				ORCID:       strings.TrimSpace(authorship.Author.ORCID),
 			})
@@ -119,6 +136,11 @@ func convertOpenAlexResults(works []rsd.WorkItem) []rsd.EntitySearchResult {
 			citeCount = uint64(work.CitedByCount)
 		}
 
+		issn := strings.TrimSpace(work.PrimaryLocation.Source.IssnL)
+		if issn == "" && len(work.PrimaryLocation.Source.Issn) > 0 {
+			issn = strings.TrimSpace(work.PrimaryLocation.Source.Issn[0])
+		}
+
 		results = append(results, rsd.EntitySearchResult{
 			ID:              0,
 			Source:          "openalex",
@@ -129,10 +151,18 @@ func convertOpenAlexResults(works []rsd.WorkItem) []rsd.EntitySearchResult {
 			Abstract:        strings.TrimSpace(rsd.RebuildAbstract(work.AbstractIndex)),
 			PublicationYear: pubYear,
 			Venue:           strings.TrimSpace(work.PrimaryLocation.Source.DisplayName),
+			Volume:          strings.TrimSpace(work.Biblio.Volume),
+			Issue:           strings.TrimSpace(work.Biblio.Issue),
+			FirstPage:       strings.TrimSpace(work.Biblio.FirstPage),
+			LastPage:        strings.TrimSpace(work.Biblio.LastPage),
+			Publisher:       strings.TrimSpace(work.PrimaryLocation.Source.HostOrganizationName),
+			ISSN:            issn,
+			Language:        strings.TrimSpace(work.Language),
 			DOI:             cleanDOI,
 			CitationCount:   citeCount,
 			IsOpenAccess:    work.OpenAccess.IsOA,
 			OAStatus:        strings.ToLower(strings.TrimSpace(work.OpenAccess.OAStatus)),
+			DocumentType:    strings.TrimSpace(work.Type),
 			OpenAccessURL:   oaURL,
 			DocumentURL:     docURL,
 			FileURL:         fileURL,
@@ -440,6 +470,30 @@ func mergeDocuments(
 					dbDoc.FileURL = ext.FileURL
 					dbDoc.HasPDF = true
 				}
+				if dbDoc.Volume == "" && ext.Volume != "" {
+					dbDoc.Volume = ext.Volume
+				}
+				if dbDoc.Issue == "" && ext.Issue != "" {
+					dbDoc.Issue = ext.Issue
+				}
+				if dbDoc.FirstPage == "" && ext.FirstPage != "" {
+					dbDoc.FirstPage = ext.FirstPage
+				}
+				if dbDoc.LastPage == "" && ext.LastPage != "" {
+					dbDoc.LastPage = ext.LastPage
+				}
+				if dbDoc.Publisher == "" && ext.Publisher != "" {
+					dbDoc.Publisher = ext.Publisher
+				}
+				if dbDoc.ISSN == "" && ext.ISSN != "" {
+					dbDoc.ISSN = ext.ISSN
+				}
+				if dbDoc.DocumentType == "" && ext.DocumentType != "" {
+					dbDoc.DocumentType = ext.DocumentType
+				}
+				if dbDoc.Language == "" && ext.Language != "" {
+					dbDoc.Language = ext.Language
+				}
 			}
 		}
 		results = append(results, dbDoc)
@@ -691,10 +745,18 @@ func (s *service) GetDocumentDetail(ctx context.Context, userID uint, docID uint
 		Abstract:        strings.TrimSpace(doc.Abstract),
 		PublicationYear: doc.PublicationYear,
 		Venue:           strings.TrimSpace(doc.Venue),
+		Volume:          strings.TrimSpace(doc.Volume),
+		Issue:           strings.TrimSpace(doc.Issue),
+		FirstPage:       strings.TrimSpace(doc.FirstPage),
+		LastPage:        strings.TrimSpace(doc.LastPage),
+		Publisher:       strings.TrimSpace(doc.Publisher),
+		ISSN:            strings.TrimSpace(doc.ISSN),
+		Language:        strings.TrimSpace(doc.Language),
 		DOI:             rsd.NormalizeDOI(doc.DOI),
 		CitationCount:   doc.CitationCount,
 		IsOpenAccess:    doc.IsOpenAccess,
 		OAStatus:        strings.TrimSpace(doc.OAStatus),
+		DocumentType:    strings.TrimSpace(doc.DocumentType),
 		OpenAccessURL:   strings.TrimSpace(doc.OpenAccessURL),
 		DocumentURL:     docURL,
 		FileURL:         cleanFileURL,
@@ -797,7 +859,14 @@ func (s *service) SaveReferenceToProject(
 		return nil, false, errors.New("tiêu đề bài báo (title) không được để trống")
 	}
 
-	// 1. Kiểm tra quyền thành viên trong dự án
+	// 1. Kiểm tra dự án tồn tại, quyền thành viên và trạng thái ACTIVE (đồng bộ khóa ghi với Task/Bản thảo)
+	proj, err := s.projectRepo.FindByID(ctx, req.ProjectID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, false, ErrProjectNotFound
+		}
+		return nil, false, err
+	}
 	isMember, err := s.projectRepo.CheckUserMembership(ctx, req.ProjectID, userID)
 	if err != nil {
 		return nil, false, err
@@ -805,40 +874,12 @@ func (s *service) SaveReferenceToProject(
 	if !isMember {
 		return nil, false, ErrUnauthorizedProject
 	}
-
-	// 2. Chuẩn hóa danh sách tác giả sang chuỗi JSON hợp lệ của MySQL
-	authorsJSON := "[]"
-	if req.Authors != nil {
-		switch a := req.Authors.(type) {
-		case string:
-			trimmed := strings.TrimSpace(a)
-			if (strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]")) ||
-				(strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}")) {
-				if json.Valid([]byte(trimmed)) {
-					authorsJSON = trimmed
-				} else {
-					b, _ := json.Marshal([]string{trimmed})
-					authorsJSON = string(b)
-				}
-			} else if trimmed != "" {
-				parts := strings.Split(trimmed, ",")
-				names := make([]string, 0, len(parts))
-				for _, p := range parts {
-					clean := strings.TrimSpace(p)
-					if clean != "" {
-						names = append(names, clean)
-					}
-				}
-				b, _ := json.Marshal(names)
-				authorsJSON = string(b)
-			}
-		default:
-			b, err := json.Marshal(req.Authors)
-			if err == nil {
-				authorsJSON = string(b)
-			}
-		}
+	if !strings.EqualFold(strings.TrimSpace(proj.Status), projectmodel.StatusActive) {
+		return nil, false, ErrProjectNotActive
 	}
+
+	// 2. Chuẩn hóa danh sách tác giả sang mảng JSON object chuẩn của MySQL
+	authorsJSON := rsd.NormalizeAuthorsToJSON(req.Authors)
 
 	// Chuẩn hóa các trường alias
 	pubYear := req.PublicationYear
@@ -916,18 +957,49 @@ func (s *service) SaveReferenceToProject(
 			Abstract:          strings.TrimSpace(req.Abstract),
 			PublicationYear:   pubYear,
 			Venue:             strings.TrimSpace(req.Venue),
+			Volume:            strings.TrimSpace(req.Volume),
+			Issue:             strings.TrimSpace(req.Issue),
+			FirstPage:         strings.TrimSpace(req.FirstPage),
+			LastPage:          strings.TrimSpace(req.LastPage),
+			Publisher:         strings.TrimSpace(req.Publisher),
+			ISSN:              strings.TrimSpace(req.ISSN),
+			Language:          strings.TrimSpace(req.Language),
 			CitationCount:     req.CitationCount,
 			IsOpenAccess:      isOpenAccess,
 			OAStatus:          strings.TrimSpace(req.OAStatus),
+			DocumentType:      strings.TrimSpace(req.DocumentType),
 			OpenAccessURL:     openAccessURL,
 			DocumentURL:       docURL,
 			FileURL:           fileURL,
-			ProcessingStatus:  rsd.ProcessingStatusCompleted,
+			ProcessingStatus:  rsd.ProcessingStatusPending,
 			CreatedAt:         now,
 			UpdatedAt:         now,
 		}
 		if err := s.repo.CreateDocument(ctx, doc); err != nil {
 			return nil, false, err
+		}
+	} else {
+		// Bổ sung metadata xuất bản còn trống cho bài báo cũ đã lưu trước khi mở rộng schema
+		backfill := make(map[string]interface{})
+		fillStr := func(current string, incoming string, col string, assign func(string)) {
+			clean := strings.TrimSpace(incoming)
+			if strings.TrimSpace(current) == "" && clean != "" {
+				backfill[col] = clean
+				assign(clean)
+			}
+		}
+		fillStr(doc.Volume, req.Volume, "volume", func(v string) { doc.Volume = v })
+		fillStr(doc.Issue, req.Issue, "issue", func(v string) { doc.Issue = v })
+		fillStr(doc.FirstPage, req.FirstPage, "first_page", func(v string) { doc.FirstPage = v })
+		fillStr(doc.LastPage, req.LastPage, "last_page", func(v string) { doc.LastPage = v })
+		fillStr(doc.Publisher, req.Publisher, "publisher", func(v string) { doc.Publisher = v })
+		fillStr(doc.ISSN, req.ISSN, "issn", func(v string) { doc.ISSN = v })
+		fillStr(doc.Language, req.Language, "language", func(v string) { doc.Language = v })
+		fillStr(doc.DocumentType, req.DocumentType, "document_type", func(v string) { doc.DocumentType = v })
+		if len(backfill) > 0 {
+			now := time.Now()
+			backfill["metadata_updated_at"] = &now
+			_ = s.repo.UpdateDocumentMetadata(ctx, doc.ID, backfill)
 		}
 	}
 
@@ -952,6 +1024,11 @@ func (s *service) SaveReferenceToProject(
 	newRef, err := s.repo.AddReference(ctx, req.ProjectID, doc.ID)
 	if err != nil {
 		return nil, false, err
+	}
+
+	// Tự động đẩy tài liệu vào hàng đợi bóc PDF + nhúng vector Qdrant phục vụ AI RAG
+	if s.docIndexer != nil {
+		s.docIndexer.EnqueueDocumentIndex(doc.ID)
 	}
 
 	return &rsd.ReferenceDocumentResponse{
@@ -987,12 +1064,22 @@ func (s *service) GetProjectReferences(ctx context.Context, userID uint, project
 }
 
 func (s *service) RemoveReferenceFromProject(ctx context.Context, userID uint, projectID uint, docID uint) error {
+	proj, err := s.projectRepo.FindByID(ctx, projectID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrProjectNotFound
+		}
+		return err
+	}
 	isMember, err := s.projectRepo.CheckUserMembership(ctx, projectID, userID)
 	if err != nil {
 		return err
 	}
 	if !isMember {
 		return ErrUnauthorizedProject
+	}
+	if !strings.EqualFold(strings.TrimSpace(proj.Status), projectmodel.StatusActive) {
+		return ErrProjectNotActive
 	}
 	return s.repo.RemoveReference(ctx, projectID, docID)
 }

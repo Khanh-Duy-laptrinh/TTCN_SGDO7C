@@ -68,10 +68,18 @@ type SaveReferenceRequest struct {
 	PublicationYear    uint16      `json:"publication_year"`
 	Year               uint16      `json:"year"`
 	Venue              string      `json:"venue"`
+	Volume             string      `json:"volume"`
+	Issue              string      `json:"issue"`
+	FirstPage          string      `json:"first_page"`
+	LastPage           string      `json:"last_page"`
+	Publisher          string      `json:"publisher"`
+	ISSN               string      `json:"issn"`
+	Language           string      `json:"language"`
 	CitationCount      uint64      `json:"citation_count"`
 	IsOpenAccess       *bool       `json:"is_open_access"`
 	OpenAccess         *bool       `json:"openAccess"`
 	OAStatus           string      `json:"oa_status"`
+	DocumentType       string      `json:"document_type"`
 	OpenAccessURL      string      `json:"open_access_url"`
 	DocumentURL        string      `json:"document_url"`
 	FileURL            string      `json:"file_url"`

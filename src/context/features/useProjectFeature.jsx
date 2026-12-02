@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-export const API_BASE = "http://localhost:8080";
+export const API_BASE =
+  import.meta.env.VITE_API_BASE_URL || "http://localhost:8080";
 export const DEFAULT_CATEGORY = "Trí tuệ nhân tạo (AI)";
 export const PROJECT_LIST_SESSION_KEY = "research.projectListSession";
 export const SELECTED_PROJECT_KEY = "research.selectedProject";
@@ -175,8 +176,51 @@ export const toProject = (data, options = {}) => {
   };
 };
 
-export const useProjectFeature = (showToast) => {
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Hook quản lý state Dự án và Lời mời tham gia dự án
+// - Cách hoạt động : Nạp danh sách dự án, thao tác CRUD dự án và đồng bộ lời
+//                    mời đang chờ phản hồi (INVITED) cho tài khoản Researcher
+// - Lưu ý          : Tự động làm mới/xóa pendingInvitations theo auth.user
+// --------------------------------------------------------------------------
+export const useProjectFeature = (showToast, currentUser = null) => {
   const [projects, setProjects] = useState([]);
+  const [pendingInvitations, setPendingInvitations] = useState([]);
+  const [loadingInvitations, setLoadingInvitations] = useState(false);
+
+  // Tải danh sách lời mời tham gia dự án đang chờ phản hồi của người dùng hiện tại
+  const fetchMyInvitations = useCallback(async () => {
+    if (!currentUser?.id || currentUser?.isAdmin) {
+      setPendingInvitations([]);
+      return [];
+    }
+
+    setLoadingInvitations(true);
+    try {
+      const response = await fetch(`${API_BASE}/api/projects/invitations`, {
+        method: "GET",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+      });
+      if (!response.ok) return [];
+
+      const data = await response.json();
+      const list = Array.isArray(data.invitations) ? data.invitations : [];
+      setPendingInvitations(list);
+      return list;
+    } catch {
+      return [];
+    } finally {
+      setLoadingInvitations(false);
+    }
+  }, [currentUser?.id, currentUser?.isAdmin]);
+
+  useEffect(() => {
+    if (currentUser?.id && !currentUser?.isAdmin) {
+      fetchMyInvitations();
+    } else {
+      setPendingInvitations([]);
+    }
+  }, [currentUser?.id, currentUser?.isAdmin, fetchMyInvitations]);
 
   const fetchProjects = async ({ page = 1, limit = PROJECTS_PER_PAGE } = {}) => {
     try {
@@ -265,6 +309,75 @@ export const useProjectFeature = (showToast) => {
     return updatedProject;
   };
 
+  // Chấp nhận lời mời tham gia dự án (INVITED -> ACTIVE)
+  const acceptProjectInvitation = async (projectId) => {
+    const response = await fetch(
+      `${API_BASE}/api/projects/${projectId}/invitation/accept`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+      },
+    );
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(
+        result.message || "Không thể chấp nhận lời mời tham gia dự án",
+      );
+    }
+
+    // Gỡ lời mời đã phản hồi khỏi danh sách chờ và cập nhật danh sách dự án cục bộ
+    setPendingInvitations((current) =>
+      current.filter((item) => String(item.project_id) !== String(projectId)),
+    );
+    if (result.project) {
+      const joinedProject = toProject(result.project);
+      setProjects((current) => {
+        const exists = current.some(
+          (item) => String(item.id) === String(joinedProject.id),
+        );
+        if (exists) {
+          return current.map((item) =>
+            String(item.id) === String(joinedProject.id) ? joinedProject : item,
+          );
+        }
+        return [joinedProject, ...current];
+      });
+    }
+
+    clearProjectListSession();
+    window.dispatchEvent(new CustomEvent("openresearch:project-updated"));
+    showToast(result.message || "Đã tham gia dự án nghiên cứu!", "success");
+    return result;
+  };
+
+  // Từ chối lời mời tham gia dự án (INVITED -> LEFT)
+  const declineProjectInvitation = async (projectId) => {
+    const response = await fetch(
+      `${API_BASE}/api/projects/${projectId}/invitation/decline`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+      },
+    );
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(
+        result.message || "Không thể từ chối lời mời tham gia dự án",
+      );
+    }
+
+    setPendingInvitations((current) =>
+      current.filter((item) => String(item.project_id) !== String(projectId)),
+    );
+    showToast(
+      result.message || "Đã từ chối lời mời tham gia dự án",
+      "info",
+    );
+    return result;
+  };
+
   const getProjectById = (id) =>
     projects.find((project) => project.id === id || project.code === id);
 
@@ -275,5 +388,10 @@ export const useProjectFeature = (showToast) => {
     addProject,
     updateProject,
     getProjectById,
+    pendingInvitations,
+    loadingInvitations,
+    fetchMyInvitations,
+    acceptProjectInvitation,
+    declineProjectInvitation,
   };
 };

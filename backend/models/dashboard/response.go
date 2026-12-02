@@ -43,6 +43,14 @@ type PaperItem struct {
 	Year          int    `json:"year"`
 	DOI           string `json:"doi"`
 	Venue         string `json:"venue"`
+	Volume        string `json:"volume,omitempty"`
+	Issue         string `json:"issue,omitempty"`
+	FirstPage     string `json:"first_page,omitempty"`
+	LastPage      string `json:"last_page,omitempty"`
+	Publisher     string `json:"publisher,omitempty"`
+	ISSN          string `json:"issn,omitempty"`
+	Language      string `json:"language,omitempty"`
+	DocumentType  string `json:"document_type,omitempty"`
 	CitationCount uint64 `json:"citation_count"`
 	OpenAccess    bool   `json:"open_access"`
 	OAStatus      string `json:"oa_status"`

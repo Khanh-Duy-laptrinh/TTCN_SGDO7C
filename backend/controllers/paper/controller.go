@@ -1,0 +1,269 @@
+package paper
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+
+	papermodel "openresearch-backend/models/paper"
+	paperservice "openresearch-backend/services/paper"
+
+	"github.com/gin-gonic/gin"
+)
+
+type Controller struct {
+	service paperservice.Service
+}
+
+func NewController(service paperservice.Service) *Controller {
+	return &Controller{service: service}
+}
+
+func getUserID(c *gin.Context) (uint, bool) {
+	val, exists := c.Get("userID")
+	if !exists {
+		return 0, false
+	}
+	switch v := val.(type) {
+	case uint:
+		return v, true
+	case int:
+		return uint(v), true
+	case float64:
+		return uint(v), true
+	default:
+		return 0, false
+	}
+}
+
+func parseUintParam(raw string) (uint, error) {
+	clean := strings.TrimSpace(raw)
+	if strings.HasPrefix(strings.ToUpper(clean), "PRJ-") {
+		parts := strings.Split(clean, "-")
+		clean = parts[len(parts)-1]
+	}
+	id, err := strconv.ParseUint(clean, 10, 32)
+	if err != nil || id == 0 {
+		return 0, strconv.ErrSyntax
+	}
+	return uint(id), nil
+}
+
+func respondServiceError(c *gin.Context, err *paperservice.ServiceError) {
+	c.JSON(err.StatusCode, gin.H{
+		"message": err.Message,
+	})
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Phân tích userID, projectID, paperID và versionID từ Gin Context
+// - Cách hoạt động : Tái sử dụng logic kiểm tra tham số URL nhằm giữ các handler gọn sạch
+// - Lưu ý          : Tự động trả HTTP 400/401 nếu tham số đường dẫn không hợp lệ
+// --------------------------------------------------------------------------
+func extractPaperRouteContext(c *gin.Context, requirePaper bool, requireVersion bool) (userID uint, projectID uint, paperID uint, versionID uint, ok bool) {
+	uid, exists := getUserID(c)
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"message": "Không tìm thấy thông tin xác thực"})
+		return 0, 0, 0, 0, false
+	}
+
+	pid, err := parseUintParam(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Mã dự án không hợp lệ"})
+		return 0, 0, 0, 0, false
+	}
+
+	if !requirePaper {
+		return uid, pid, 0, 0, true
+	}
+
+	ppid, err := parseUintParam(c.Param("paperId"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Mã bản thảo không hợp lệ"})
+		return 0, 0, 0, 0, false
+	}
+
+	if !requireVersion {
+		return uid, pid, ppid, 0, true
+	}
+
+	vid, err := parseUintParam(c.Param("versionId"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Mã phiên bản không hợp lệ"})
+		return 0, 0, 0, 0, false
+	}
+
+	return uid, pid, ppid, vid, true
+}
+
+func (ctrl *Controller) ListTemplates(c *gin.Context) {
+	templates, svcErr := ctrl.service.ListTemplates(c.Request.Context())
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"templates": templates,
+	})
+}
+
+func (ctrl *Controller) ListPapers(c *gin.Context) {
+	userID, projectID, _, _, ok := extractPaperRouteContext(c, false, false)
+	if !ok {
+		return
+	}
+	includeArchived := strings.EqualFold(c.Query("include_archived"), "true")
+	papers, svcErr := ctrl.service.ListPapers(c.Request.Context(), userID, projectID, includeArchived)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"papers": papers,
+	})
+}
+
+func (ctrl *Controller) CreatePaper(c *gin.Context) {
+	userID, projectID, _, _, ok := extractPaperRouteContext(c, false, false)
+	if !ok {
+		return
+	}
+	var req papermodel.CreatePaperRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"message": "Dữ liệu khởi tạo bản thảo không hợp lệ",
+			"error":   err.Error(),
+		})
+		return
+	}
+	detail, svcErr := ctrl.service.CreatePaper(c.Request.Context(), userID, projectID, req)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+	c.JSON(http.StatusCreated, detail)
+}
+
+func (ctrl *Controller) GetPaperDetail(c *gin.Context) {
+	userID, projectID, paperID, _, ok := extractPaperRouteContext(c, true, false)
+	if !ok {
+		return
+	}
+	var versionID uint
+	if rawVer := strings.TrimSpace(c.Query("version_id")); rawVer != "" {
+		if parsedVer, err := parseUintParam(rawVer); err == nil {
+			versionID = parsedVer
+		}
+	}
+	detail, svcErr := ctrl.service.GetPaperDetail(c.Request.Context(), userID, projectID, paperID, versionID)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+	c.JSON(http.StatusOK, detail)
+}
+
+func (ctrl *Controller) UpdatePaper(c *gin.Context) {
+	userID, projectID, paperID, _, ok := extractPaperRouteContext(c, true, false)
+	if !ok {
+		return
+	}
+	var req papermodel.UpdatePaperRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"message": "Dữ liệu cập nhật bản thảo không hợp lệ",
+			"error":   err.Error(),
+		})
+		return
+	}
+	updated, svcErr := ctrl.service.UpdatePaper(c.Request.Context(), userID, projectID, paperID, req)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+	c.JSON(http.StatusOK, updated)
+}
+
+func (ctrl *Controller) DeletePaper(c *gin.Context) {
+	userID, projectID, paperID, _, ok := extractPaperRouteContext(c, true, false)
+	if !ok {
+		return
+	}
+	if svcErr := ctrl.service.DeletePaper(c.Request.Context(), userID, projectID, paperID); svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"message": "Đã chuyển bản thảo vào kho lưu trữ",
+	})
+}
+
+func (ctrl *Controller) SaveVersionContent(c *gin.Context) {
+	userID, projectID, paperID, versionID, ok := extractPaperRouteContext(c, true, true)
+	if !ok {
+		return
+	}
+	var req papermodel.SaveVersionContentRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"message": "Nội dung phiên bản không hợp lệ",
+			"error":   err.Error(),
+		})
+		return
+	}
+	saved, svcErr := ctrl.service.SaveVersionContent(c.Request.Context(), userID, projectID, paperID, versionID, req)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+	c.JSON(http.StatusOK, saved)
+}
+
+func (ctrl *Controller) CreateVersionSnapshot(c *gin.Context) {
+	userID, projectID, paperID, _, ok := extractPaperRouteContext(c, true, false)
+	if !ok {
+		return
+	}
+	var req papermodel.CreateVersionSnapshotRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"message": "Vui lòng nhập tóm tắt thay đổi cho phiên bản mới (tối thiểu 2 ký tự)",
+			"error":   err.Error(),
+		})
+		return
+	}
+	detail, svcErr := ctrl.service.CreateVersionSnapshot(c.Request.Context(), userID, projectID, paperID, req)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+	c.JSON(http.StatusCreated, detail)
+}
+
+func (ctrl *Controller) GetVersionDetail(c *gin.Context) {
+	userID, projectID, paperID, versionID, ok := extractPaperRouteContext(c, true, true)
+	if !ok {
+		return
+	}
+	detail, svcErr := ctrl.service.GetVersionDetail(c.Request.Context(), userID, projectID, paperID, versionID)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+	c.JSON(http.StatusOK, detail)
+}
+
+func (ctrl *Controller) GetPaperHistory(c *gin.Context) {
+	userID, projectID, paperID, _, ok := extractPaperRouteContext(c, true, false)
+	if !ok {
+		return
+	}
+	history, svcErr := ctrl.service.GetPaperHistory(c.Request.Context(), userID, projectID, paperID)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"history": history,
+	})
+}

@@ -402,6 +402,47 @@
   line-height: 1.625;
 }
 
+.paper-ai-cta-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 0.9rem 1rem;
+  border-radius: 0.625rem;
+  background-color: rgba(255, 255, 255, 0.92);
+  border: 1px dashed rgba(81, 56, 214, 0.28);
+}
+
+.paper-ai-cta-text {
+  margin: 0;
+  flex: 1 1 260px;
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  color: #475569;
+}
+
+.paper-ai-cta-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.5rem 0.95rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background-color: #5138d6;
+  color: #ffffff;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+
+.paper-ai-cta-btn:hover {
+  background-color: #4338ca;
+  transform: translateY(-1px);
+}
+
 @media (min-width: 768px) {
   .paper-ai-summary-grid {
     grid-template-columns: repeat(3, 1fr);

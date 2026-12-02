@@ -54,7 +54,7 @@ export const ProjectTaskKanban = ({
   refreshSignal = 0,
   onProgressSync,
 }) => {
-  const { showToast, user: currentUser } = useApp();
+  const { showToast, user: currentUser, setAiOpen, sendAiMessage } = useApp();
   const isOwner = Boolean(project?.isOwner);
   const isProjectActive = project?.status === "ACTIVE";
 
@@ -636,6 +636,29 @@ export const ProjectTaskKanban = ({
                 Quá hạn toàn dự án: <strong>{summary.overdueTasks}</strong>
                 {overdueOnly ? " (Đang lọc)" : ""}
               </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAiOpen(true);
+                sendAiMessage(
+                  `Hãy rà soát các công việc hợp lệ đang gấp hoặc sắp đến hạn của tôi trong dự án ${project.code} và gợi ý nên đọc tài liệu tham khảo nào cho từng việc.`,
+                  {
+                    mode: "TASK_ADVISOR",
+                    projectId: Number(project.id),
+                  },
+                );
+              }}
+              className="kanban-ai-advisor-btn"
+              title="Nhờ AI rà soát deadline thuộc quyền và gợi ý tài liệu đọc"
+            >
+              <span
+                className="material-symbols-outlined"
+                style={{ fontSize: "14px" }}
+              >
+                auto_awesome
+              </span>
+              <span>Cố vấn AI (Deadline &amp; Tài liệu)</span>
             </button>
           </div>
           <span className="kanban-drag-tip">

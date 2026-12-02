@@ -14,6 +14,7 @@ import {
   hasValidPdfUrl,
   normalizeDocumentRecord,
 } from "../utils/academic";
+import { PAPER_STATUS_OPTIONS } from "../context/features/useManuscriptFeature";
 import { Badge } from "../components/common/Badge";
 import { EditProjectModal } from "../components/modals/EditProjectModal";
 import { ProjectMemberModal } from "../components/modals/ProjectMemberModal";
@@ -43,13 +44,17 @@ const ProjectDetailPage = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const {
-    manuscripts,
-    setManuscriptModalOpen,
+    openManuscriptModal,
+    fetchProjectPapers,
+    updatePaperMeta,
+    archivePaper,
     removePaperFromProject,
     setAiOpen,
     setAiContext,
+    setAiScope,
     setAiSuggestions,
     sendAiMessage,
+    syncProjectRag,
     showToast,
   } = useApp();
 
@@ -67,8 +72,13 @@ const ProjectDetailPage = () => {
   const [isEditModalOpen, setEditModalOpen] = useState(false);
   const [isMemberModalOpen, setMemberModalOpen] = useState(false);
   const [dbReferences, setDbReferences] = useState([]);
+  const [refsLoaded, setRefsLoaded] = useState(false);
+  const [projectPapersList, setProjectPapersList] = useState([]);
+  const [loadingPapersList, setLoadingPapersList] = useState(true);
+  const [showArchivedPapers, setShowArchivedPapers] = useState(false);
   const [taskRefreshKey, setTaskRefreshKey] = useState(0);
   const [refSearchTerm, setRefSearchTerm] = useState("");
+  const [syncingRag, setSyncingRag] = useState(false);
 
   const fetchProjectReferences = useCallback(async () => {
     if (!id) return;
@@ -91,17 +101,20 @@ const ProjectDetailPage = () => {
           });
         });
         setDbReferences(docs);
+        setRefsLoaded(true);
       }
     } catch (err) {
       console.error("Lỗi khi tải references:", err);
     }
   }, [id]);
 
-  // Fallback: chỉ gọi GET /api/projects/:id khi chưa có dữ liệu trong state/sessionStorage
-  const fetchProjectDetail = useCallback(async () => {
+  // Làm mới thông tin chi tiết dự án từ GET /api/projects/:id (hỗ trợ silent=true khi đã có cache)
+  const fetchProjectDetail = useCallback(async ({ silent = false } = {}) => {
     if (!id) return;
-    setLoading(true);
-    setError(null);
+    if (!silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const res = await fetch(`${API_BASE}/api/projects/${id}`, {
         method: "GET",
@@ -111,6 +124,7 @@ const ProjectDetailPage = () => {
         credentials: "include",
       });
       if (!res.ok) {
+        if (silent) return;
         if (res.status === 404) {
           throw new Error("Không tìm thấy thông tin dự án nghiên cứu.");
         }
@@ -128,17 +142,30 @@ const ProjectDetailPage = () => {
       const proj = toProject(p);
       setProject(proj);
       saveSelectedProject(proj);
-      fetchProjectReferences();
+      if (!silent) {
+        fetchProjectReferences();
+      }
     } catch (err) {
-      if (err instanceof Error) {
-        setError(err.message);
-      } else {
-        setError("Không thể tải thông tin dự án.");
+      if (!silent) {
+        if (err instanceof Error) {
+          setError(err.message);
+        } else {
+          setError("Không thể tải thông tin dự án.");
+        }
       }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [id, fetchProjectReferences]);
+
+  useEffect(() => {
+    const tabParam = new URLSearchParams(location.search).get("tab");
+    if (tabParam === "tasks" || tabParam === "manuscripts" || tabParam === "references") {
+      setActiveTab(tabParam);
+    }
+  }, [location.search]);
 
   useEffect(() => {
     const cached = resolveCachedProject(location.state?.project, id);
@@ -148,6 +175,7 @@ const ProjectDetailPage = () => {
       setLoading(false);
       setError(null);
       fetchProjectReferences();
+      fetchProjectDetail({ silent: true });
       return;
     }
 
@@ -157,13 +185,36 @@ const ProjectDetailPage = () => {
   useEffect(() => {
     if (project) {
       setAiContext(`Dự án: ${project.code} - ${project.name}`);
+      setAiScope({
+        projectId: Number(project.id),
+        projectCode: project.code || `PRJ-${project.id}`,
+        projectName: project.name || "",
+        paperId: null,
+      });
       setAiSuggestions([
-        `Tổng quan các luận điểm chính trong dự án ${project.code}`,
-        "Gợi ý thêm 3 bài báo nổi bật về cơ chế Self-Attention",
-        "Kiểm tra định dạng trích dẫn chuẩn cho dự án",
+        `Tổng hợp điểm chung và khác biệt của các tài liệu trong dự án ${project.code}`,
+        "Kiểm tra công việc nào của tôi đang gấp và gợi ý tài liệu đọc phù hợp",
+        "Tôi có nhận định nghiên cứu này, hãy phản biện bằng tài liệu trong dự án",
       ]);
     }
-  }, [project?.code, project?.name, setAiContext, setAiSuggestions]);
+  }, [project?.id, project?.code, project?.name, setAiContext, setAiScope, setAiSuggestions]);
+
+  // Đồng bộ toàn bộ tài liệu dự án lên Qdrant Vector DB phục vụ AI RAG
+  const handleSyncProjectRag = async () => {
+    if (!project?.id || syncingRag) return;
+    setSyncingRag(true);
+    try {
+      await syncProjectRag(project.id);
+      await fetchProjectReferences();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Không thể đồng bộ AI RAG",
+        "error",
+      );
+    } finally {
+      setSyncingRag(false);
+    }
+  };
 
   const handleProjectUpdated = useCallback((updated) => {
     setProject(updated);
@@ -178,7 +229,7 @@ const ProjectDetailPage = () => {
   const handleArchiveProject = useCallback(async () => {
     if (!project || !project.isOwner || project.status === "ARCHIVED") return;
     const confirmed = window.confirm(
-      `Bạn có chắc chắn muốn xóa dự án "${project.name}" không?`,
+      `Bạn có chắc chắn muốn chuyển dự án "${project.name}" vào kho lưu trữ không?`,
     );
     if (!confirmed) return;
 
@@ -289,6 +340,33 @@ const ProjectDetailPage = () => {
       return next;
     });
   }, []);
+
+  const loadProjectManuscripts = useCallback(async () => {
+    if (!id) return;
+    setLoadingPapersList(true);
+    try {
+      const list = await fetchProjectPapers(id, showArchivedPapers);
+      setProjectPapersList(list);
+    } catch (err) {
+      console.error("Lỗi khi tải danh sách bản thảo:", err);
+    } finally {
+      setLoadingPapersList(false);
+    }
+  }, [id, showArchivedPapers, fetchProjectPapers]);
+
+  useEffect(() => {
+    loadProjectManuscripts();
+  }, [loadProjectManuscripts]);
+
+  useEffect(() => {
+    const onPaperUpdated = (ev) => {
+      if (!ev?.detail?.projectId || String(ev.detail.projectId) === String(id)) {
+        loadProjectManuscripts();
+      }
+    };
+    window.addEventListener("openresearch:paper-updated", onPaperUpdated);
+    return () => window.removeEventListener("openresearch:paper-updated", onPaperUpdated);
+  }, [id, loadProjectManuscripts]);
 
   // Đặt useMemo ở cấp cao nhất trước mọi câu lệnh return sớm để tuân thủ Rules of Hooks
   const projectPapers = useMemo(() => {
@@ -435,9 +513,7 @@ const ProjectDetailPage = () => {
     });
   };
 
-  const projectManuscripts = manuscripts.filter(
-    (m) => m.projectId === project.id || m.projectId === project.code,
-  );
+  const projectManuscripts = projectPapersList;
   return (
     <div className="project-detail-page">
       {/* Breadcrumb Navigation */}
@@ -529,14 +605,14 @@ const ProjectDetailPage = () => {
                 Tài liệu tham khảo
               </span>
               <span className="project-hero-stat-value">
-                {project.referencesCount || projectPapers.length} bài báo liên
+                {refsLoaded ? projectPapers.length : (project.referencesCount || projectPapers.length)} bài báo liên
                 kết
               </span>
             </div>
             <div className="project-hero-stat-item">
               <span className="project-hero-stat-label">Bản thảo khoa học</span>
               <span className="project-hero-stat-value">
-                {project.manuscriptsCount || projectManuscripts.length} bản thảo
+                {loadingPapersList ? (project.manuscriptsCount || 0) : projectPapersList.filter((m) => m.status !== "ARCHIVED").length} bản thảo
               </span>
             </div>
             <button
@@ -567,19 +643,21 @@ const ProjectDetailPage = () => {
               </span>
               <span>Tìm thêm tài liệu</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setManuscriptModalOpen(true)}
-              className="project-btn-secondary"
-            >
-              <span
-                className="material-symbols-outlined"
-                style={{ fontSize: "16px" }}
+            {project.status === "ACTIVE" && (
+              <button
+                type="button"
+                onClick={() => openManuscriptModal(project)}
+                className="project-btn-secondary"
               >
-                draw
-              </span>
-              <span>Viết bản thảo mới</span>
-            </button>
+                <span
+                  className="material-symbols-outlined"
+                  style={{ fontSize: "16px" }}
+                >
+                  draw
+                </span>
+                <span>Viết bản thảo mới</span>
+              </button>
+            )}
             {project.isOwner && (
               <>
                 <button
@@ -625,7 +703,7 @@ const ProjectDetailPage = () => {
                     type="button"
                     onClick={handleArchiveProject}
                     className="project-btn-secondary"
-                    title="Xóa mềm (chuyển dự án vào kho lưu trữ)"
+                    title="Lưu trữ mềm (chuyển dự án vào kho lưu trữ)"
                   >
                     <span
                       className="material-symbols-outlined"
@@ -633,7 +711,7 @@ const ProjectDetailPage = () => {
                     >
                       archive
                     </span>
-                    <span>Xóa</span>
+                    <span>Lưu trữ</span>
                   </button>
                 )}
               </>
@@ -672,7 +750,7 @@ const ProjectDetailPage = () => {
             </span>
             <span>
               Tài liệu tham khảo (
-              {project.referencesCount || projectPapers.length})
+              {refsLoaded ? projectPapers.length : (project.referencesCount || projectPapers.length)})
             </span>
           </button>
           <button
@@ -688,7 +766,7 @@ const ProjectDetailPage = () => {
             </span>
             <span>
               Bản thảo &amp; Bài viết (
-              {project.manuscriptsCount || projectManuscripts.length})
+              {loadingPapersList ? (project.manuscriptsCount || 0) : projectPapersList.filter((m) => m.status !== "ARCHIVED").length})
             </span>
           </button>
           <button
@@ -761,19 +839,49 @@ const ProjectDetailPage = () => {
                     <span>Xuất BibTeX ({filteredProjectPapers.length})</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => navigate("/search")}
-                  className="project-pane-add-btn"
-                >
-                  <span
-                    className="material-symbols-outlined"
-                    style={{ fontSize: "16px" }}
+                {projectPapers.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={syncingRag}
+                    onClick={handleSyncProjectRag}
+                    className="project-btn-ai"
+                    title="Bóc tách PDF Open Access và đồng bộ vào Qdrant Vector DB cho Trợ lý AI"
                   >
-                    add
+                    <span
+                      className="material-symbols-outlined"
+                      style={{ fontSize: "15px" }}
+                    >
+                      {syncingRag ? "progress_activity" : "neurology"}
+                    </span>
+                    <span>{syncingRag ? "Đang đồng bộ AI..." : "Đồng bộ AI / RAG"}</span>
+                  </button>
+                )}
+                {project.status === "ACTIVE" ? (
+                  <button
+                    type="button"
+                    onClick={() => navigate("/search")}
+                    className="project-pane-add-btn"
+                  >
+                    <span
+                      className="material-symbols-outlined"
+                      style={{ fontSize: "16px" }}
+                    >
+                      add
+                    </span>
+                    <span>Thêm tài liệu từ kho lưu trữ</span>
+                  </button>
+                ) : (
+                  <span
+                    className="project-pane-readonly-note"
+                    style={{
+                      fontSize: "0.85rem",
+                      color: "#64748b",
+                      fontWeight: 500,
+                    }}
+                  >
+                    Chế độ chỉ xem (dự án không hoạt động)
                   </span>
-                  <span>Thêm tài liệu từ kho lưu trữ</span>
-                </button>
+                )}
               </div>
             </div>
 
@@ -792,6 +900,29 @@ const ProjectDetailPage = () => {
                       {paper.openAccess && (
                         <Badge variant="open-access">Open Access</Badge>
                       )}
+                      <span
+                        className={`project-rag-badge ${
+                          paper.processingStatus === "COMPLETED"
+                            ? "ready"
+                            : paper.processingStatus === "FAILED"
+                              ? "failed"
+                              : "pending"
+                        }`}
+                        title={
+                          paper.processingError ||
+                          (paper.processingStatus === "COMPLETED"
+                            ? "Tài liệu đã được nạp vào Vector DB Qdrant"
+                            : "Bấm 'Đồng bộ AI / RAG' để nạp vào bộ nhớ AI")
+                        }
+                      >
+                        {paper.processingStatus === "COMPLETED"
+                          ? "RAG: Sẵn sàng"
+                          : paper.processingStatus === "PROCESSING"
+                            ? "Đang nạp RAG"
+                            : paper.processingStatus === "FAILED"
+                              ? "RAG: Lỗi"
+                              : "Chưa nạp RAG"}
+                      </span>
                       {Number(paper.citationCount) > 0 && (
                         <span
                           style={{
@@ -867,6 +998,11 @@ const ProjectDetailPage = () => {
                         setAiOpen(true);
                         sendAiMessage(
                           `Tóm tắt các phát hiện và đóng góp cốt lõi của bài báo "${paper.title}" trong ngữ cảnh dự án "${project.name}"`,
+                          {
+                            mode: "PAPER_SUMMARY",
+                            projectId: Number(project.id),
+                            docId: paper.researchDocumentId || Number(paper.id),
+                          },
                         );
                       }}
                       className="project-btn-ai"
@@ -904,7 +1040,7 @@ const ProjectDetailPage = () => {
                         </span>
                       </a>
                     )}
-                    {Boolean(paper.researchDocumentId) && (
+                    {project.status === "ACTIVE" && Boolean(paper.researchDocumentId) && (
                       <button
                         type="button"
                         onClick={async () => {
@@ -976,72 +1112,178 @@ const ProjectDetailPage = () => {
         {activeTab === "manuscripts" && (
           <div className="project-tab-pane">
             <div className="project-tab-pane-header">
-              <span className="project-pane-title">
-                Bản thảo khoa học đang soạn thảo
-              </span>
-              <button
-                type="button"
-                onClick={() => setManuscriptModalOpen(true)}
-                className="project-pane-add-btn"
-              >
-                <span
-                  className="material-symbols-outlined"
-                  style={{ fontSize: "16px" }}
-                >
-                  add
+              <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+                <span className="project-pane-title">
+                  Bản thảo khoa học của dự án
                 </span>
-                <span>Tạo bản thảo mới</span>
-              </button>
-            </div>
-
-            <div className="project-manuscripts-grid">
-              {projectManuscripts.map((ms) => (
-                <div key={ms.id} className="project-manuscript-card">
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                    }}
+                <label
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "0.35rem",
+                    fontSize: "0.75rem",
+                    color: "#64748b",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={showArchivedPapers}
+                    onChange={(e) => setShowArchivedPapers(e.target.checked)}
+                  />
+                  <span>Hiện bản thảo đã lưu trữ</span>
+                </label>
+              </div>
+              {project.status === "ACTIVE" ? (
+                <button
+                  type="button"
+                  onClick={() => openManuscriptModal(project)}
+                  className="project-pane-add-btn"
+                >
+                  <span
+                    className="material-symbols-outlined"
+                    style={{ fontSize: "16px" }}
                   >
-                    <span className="project-manuscript-tag">{ms.type}</span>
-                    <span className="project-manuscript-status">
-                      <span
-                        className="material-symbols-outlined"
-                        style={{ fontSize: "14px" }}
-                      >
-                        check_circle
-                      </span>
-                      {ms.lastSaved}
-                    </span>
-                  </div>
-                  <h4
-                    onClick={() => navigate(`/editor?id=${ms.id}`)}
-                    className="project-manuscript-title"
-                  >
-                    {ms.title}
-                  </h4>
-                  <div className="project-manuscript-footer">
-                    <span>
-                      {ms.wordCount} từ • {ms.readingTime}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => navigate(`/editor?id=${ms.id}`)}
-                      className="project-btn-editor"
-                    >
-                      Mở trình soạn thảo
-                    </button>
-                  </div>
-                </div>
-              ))}
-
-              {projectManuscripts.length === 0 && (
-                <div className="project-pane-empty">
-                  Chưa có bản thảo nào trong dự án này.
-                </div>
+                    add
+                  </span>
+                  <span>Tạo bản thảo mới</span>
+                </button>
+              ) : (
+                <span style={{ fontSize: "0.75rem", color: "#b45309", fontWeight: 500 }}>
+                  Dự án không ACTIVE — đang ở chế độ Chỉ xem &amp; Xuất PDF
+                </span>
               )}
             </div>
+
+            {loadingPapersList ? (
+              <div className="project-pane-empty">Đang tải danh sách bản thảo...</div>
+            ) : (
+              <div className="project-manuscripts-grid">
+                {projectManuscripts.map((ms) => {
+                  const statusMeta = PAPER_STATUS_OPTIONS.find(
+                    (opt) => opt.value === ms.status,
+                  ) || PAPER_STATUS_OPTIONS[0];
+                  const editorUrl = `/projects/${project.id}/manuscripts/${ms.id}`;
+                  return (
+                    <div key={ms.id} className="project-manuscript-card">
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: "0.5rem",
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                          <span className="project-manuscript-tag">
+                            {ms.template_name || "Soạn thảo tự do"}
+                          </span>
+                          <Badge variant={statusMeta.badgeVariant} size="sm">
+                            {ms.status_label || statusMeta.label}
+                          </Badge>
+                        </div>
+                        <span className="project-manuscript-status">
+                          <span
+                            className="material-symbols-outlined"
+                            style={{ fontSize: "14px" }}
+                          >
+                            history_toggle_off
+                          </span>
+                          v{ms.latest_version_number || 1} • {ms.citation_style || "IEEE"}
+                        </span>
+                      </div>
+
+                      <h4
+                        onClick={() => navigate(editorUrl)}
+                        className="project-manuscript-title"
+                      >
+                        {ms.title}
+                      </h4>
+
+                      <div style={{ fontSize: "11px", color: "#64748b" }}>
+                        Khởi tạo bởi: <strong>{ms.created_by_name}</strong> • Cập nhật: {ms.updated_at}
+                      </div>
+
+                      <div className="project-manuscript-footer">
+                        <span>
+                          {ms.word_count || 0} từ • {ms.citations_count || 0} trích dẫn
+                        </span>
+                        <div style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
+                          {project.status === "ACTIVE" &&
+                            ms.can_delete &&
+                            ms.status !== "ARCHIVED" && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (
+                                    !window.confirm(
+                                      `Chuyển bản thảo "${ms.title}" vào kho lưu trữ?`,
+                                    )
+                                  ) {
+                                    return;
+                                  }
+                                  try {
+                                    await archivePaper(project.id, ms.id);
+                                    loadProjectManuscripts();
+                                  } catch (err) {
+                                    showToast(err.message || "Lỗi khi lưu trữ bản thảo", "error");
+                                  }
+                                }}
+                                className="project-btn-secondary"
+                                style={{ padding: "0.25rem 0.5rem", color: "#dc2626", borderColor: "#fecaca" }}
+                                title="Lưu trữ bản thảo"
+                              >
+                                Lưu trữ
+                              </button>
+                            )}
+                          {project.status === "ACTIVE" &&
+                            ms.can_delete &&
+                            ms.status === "ARCHIVED" && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await updatePaperMeta(
+                                      project.id,
+                                      ms.id,
+                                      { status: "DRAFT" },
+                                      { deltaManuscriptCount: 1 },
+                                    );
+                                    showToast("Đã khôi phục bản thảo!", "success");
+                                    loadProjectManuscripts();
+                                  } catch (err) {
+                                    showToast(err.message || "Lỗi khi khôi phục bản thảo", "error");
+                                  }
+                                }}
+                                className="project-btn-secondary"
+                                style={{ padding: "0.25rem 0.5rem", color: "#059669", borderColor: "#a7f3d0" }}
+                              >
+                                Khôi phục
+                              </button>
+                            )}
+                          <button
+                            type="button"
+                            onClick={() => navigate(editorUrl)}
+                            className="project-btn-editor"
+                          >
+                            {project.status === "ACTIVE" && ms.status !== "ARCHIVED"
+                              ? "Mở trình soạn thảo"
+                              : "Xem & Xuất PDF"}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {projectManuscripts.length === 0 && (
+                  <div className="project-pane-empty">
+                    Chưa có bản thảo nào trong dự án này. Hãy bấm &ldquo;Tạo bản thảo mới&rdquo; để bắt đầu viết bài báo khoa học!
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 

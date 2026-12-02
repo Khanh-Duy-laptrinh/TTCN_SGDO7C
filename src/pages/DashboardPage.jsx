@@ -24,14 +24,23 @@ const DashboardPage = () => {
   const {
     user,
     setProjectModalOpen,
+    openManuscriptModal,
     openAddPaperModal,
+    setAiOpen,
     setAiContext,
+    setAiScope,
     setAiSuggestions,
+    sendAiMessage,
+    pendingInvitations = [],
+    acceptProjectInvitation,
+    declineProjectInvitation,
+    showToast,
   } = useApp();
   const navigate = useNavigate();
   const [dashboardData, setDashboardData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [respondingInviteId, setRespondingInviteId] = useState(null);
   const fetchDashboard = async () => {
     setLoading(true);
     setError(null);
@@ -71,12 +80,18 @@ const DashboardPage = () => {
   }, []);
   useEffect(() => {
     setAiContext("Bảng điều khiển tổng quan (Dashboard)");
+    setAiScope({
+      projectId: null,
+      projectCode: "",
+      projectName: "",
+      paperId: null,
+    });
     setAiSuggestions([
-      "Tổng quan tiến độ các dự án nghiên cứu hiện tại",
-      "Đề xuất bài báo liên quan đến Xử lý Ngôn ngữ Tự nhiên",
-      "Gợi ý kế hoạch hoàn thành các công việc dự án",
+      "Tôi đang có những nhiệm vụ nào gấp hoặc sắp đến hạn?",
+      "Với các công việc hiện tại tôi nên ưu tiên đọc tài liệu nào?",
+      "Đánh giá giúp tôi một nhận định nghiên cứu khoa học",
     ]);
-  }, [setAiContext, setAiSuggestions]);
+  }, [setAiContext, setAiScope, setAiSuggestions]);
   if (loading) {
     return (
       <div
@@ -232,7 +247,7 @@ const DashboardPage = () => {
           </button>
           <button
             type="button"
-            onClick={() => navigate("/editor")}
+            onClick={() => openManuscriptModal(null)}
             className="dashboard-action dashboard-action-secondary"
           >
             <span className="material-symbols-outlined dashboard-icon dashboard-icon-primary">
@@ -280,7 +295,7 @@ const DashboardPage = () => {
           icon="edit_note"
           iconColor="#4f46e5"
           iconBg="#eef2ff"
-          onClick={() => navigate("/editor")}
+          onClick={() => navigate("/projects")}
         />
         <StatCard
           title="Công việc đang mở"
@@ -301,6 +316,103 @@ const DashboardPage = () => {
           }
         />
       </div>
+
+      {/* Lời mời tham gia dự án đang chờ phản hồi */}
+      {pendingInvitations.length > 0 && (
+        <section className="dashboard-invite-banner">
+          <div className="dashboard-invite-header">
+            <div className="dashboard-invite-title-row">
+              <span className="material-symbols-outlined dashboard-invite-icon">
+                mark_email_unread
+              </span>
+              <div>
+                <h2 className="dashboard-invite-title">
+                  Bạn có {pendingInvitations.length} lời mời tham gia dự án
+                </h2>
+                <p className="dashboard-invite-sub">
+                  Chấp nhận lời mời để bắt đầu cộng tác hoặc từ chối nếu không phù hợp.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate("/projects")}
+              className="dashboard-link"
+            >
+              <span>Xem ở Dự án</span>
+              <span className="material-symbols-outlined dashboard-icon-small">
+                arrow_forward
+              </span>
+            </button>
+          </div>
+          <div className="dashboard-invite-list">
+            {pendingInvitations.map((inv) => {
+              const isBusy = respondingInviteId === inv.project_id;
+              return (
+                <div key={inv.id || inv.project_id} className="dashboard-invite-row">
+                  <div className="dashboard-invite-info">
+                    <span className="dashboard-invite-code">{inv.project_code}</span>
+                    <span className="dashboard-invite-name">{inv.project_name}</span>
+                    <span className="dashboard-invite-owner">
+                      • Chủ nhiệm: {inv.owner_name}
+                    </span>
+                  </div>
+                  <div className="dashboard-invite-actions">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={async () => {
+                        try {
+                          setRespondingInviteId(inv.project_id);
+                          await acceptProjectInvitation(inv.project_id);
+                          await fetchDashboard();
+                        } catch (err) {
+                          showToast(
+                            err instanceof Error ? err.message : "Không thể chấp nhận lời mời.",
+                            "error",
+                          );
+                        } finally {
+                          setRespondingInviteId(null);
+                        }
+                      }}
+                      className="dashboard-invite-accept"
+                    >
+                      {isBusy ? "Đang xử lý..." : "Chấp nhận"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={async () => {
+                        if (
+                          !window.confirm(
+                            `Bạn có chắc muốn từ chối lời mời vào dự án "${inv.project_name}"?`,
+                          )
+                        ) {
+                          return;
+                        }
+                        try {
+                          setRespondingInviteId(inv.project_id);
+                          await declineProjectInvitation(inv.project_id);
+                        } catch (err) {
+                          showToast(
+                            err instanceof Error ? err.message : "Không thể từ chối lời mời.",
+                            "error",
+                          );
+                        } finally {
+                          setRespondingInviteId(null);
+                        }
+                      }}
+                      className="dashboard-invite-decline"
+                    >
+                      Từ chối
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Section 1: Recent Projects */}
       <section className="dashboard-section">
@@ -571,16 +683,35 @@ const DashboardPage = () => {
               Công việc dự án gần đây
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={() => navigate("/projects")}
-            className="dashboard-link"
-          >
-            <span>Xem theo dự án</span>
-            <span className="material-symbols-outlined dashboard-icon dashboard-icon-primary">
-              arrow_forward
-            </span>
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.875rem", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              onClick={() => {
+                setAiOpen(true);
+                sendAiMessage(
+                  "Hãy rà soát giúp tôi những nhiệm vụ hợp lệ nào đang quá hạn hoặc sắp đến hạn, nên ưu tiên việc nào trước và gợi ý tài liệu tham khảo phù hợp.",
+                  { mode: "TASK_ADVISOR", projectId: null },
+                );
+              }}
+              className="dashboard-link"
+              title="Nhờ AI kiểm tra nhiệm vụ gấp và gợi ý tài liệu"
+            >
+              <span className="material-symbols-outlined dashboard-icon dashboard-icon-primary">
+                auto_awesome
+              </span>
+              <span>Cố vấn AI (Deadline &amp; Tài liệu)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate("/projects")}
+              className="dashboard-link"
+            >
+              <span>Xem theo dự án</span>
+              <span className="material-symbols-outlined dashboard-icon dashboard-icon-primary">
+                arrow_forward
+              </span>
+            </button>
+          </div>
         </div>
 
         {tasks.length === 0 ? (

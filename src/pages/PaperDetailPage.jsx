@@ -29,6 +29,7 @@ const PaperDetailPage = () => {
     showToast,
     setAiOpen,
     setAiContext,
+    setAiScope,
     setAiSuggestions,
     sendAiMessage,
   } = useApp();
@@ -209,15 +210,17 @@ const PaperDetailPage = () => {
     if (paper?.aiSummary && paper.aiSummary.researchProblem) {
       return paper.aiSummary;
     }
-    return {
-      researchProblem:
-        "Chưa có phân tích tự động về vấn đề nghiên cứu cho tài liệu này. Bạn có thể nhấn 'Tóm tắt bằng AI' để trợ lý AI phân tích chi tiết.",
-      methodology:
-        "Phương pháp luận và cơ chế nghiên cứu sẽ được tổng hợp từ nội dung bài báo khi bạn gửi yêu cầu sang Trợ lý AI.",
-      practicalSignificance:
-        "Ý nghĩa thực tiễn và mức độ ứng dụng học thuật đang chờ AI trích xuất.",
-    };
+    return null;
   }, [paper?.aiSummary]);
+
+  useEffect(() => {
+    setAiScope({
+      projectId: null,
+      projectCode: "",
+      projectName: "",
+      paperId: null,
+    });
+  }, [setAiScope]);
 
   useEffect(() => {
     if (paper) {
@@ -330,7 +333,20 @@ const PaperDetailPage = () => {
 
   const handleAiSummarize = () => {
     setAiOpen(true);
-    sendAiMessage(`Tóm tắt các đóng góp cốt lõi của bài báo "${paper.title}"`);
+    sendAiMessage(`Tóm tắt các đóng góp cốt lõi của bài báo "${paper.title}"`, {
+      mode: "PAPER_SUMMARY",
+      projectId: null,
+      docId: paper.researchDocumentId || null,
+      paperSnapshot: {
+        id: paper.researchDocumentId || 0,
+        title: paper.title || "",
+        authors_text: normalizedAuthors.map((a) => a.name).filter(Boolean).join(", "),
+        publication_year: Number(paper.year) || 0,
+        venue: paper.venue || "",
+        doi: paper.doi || "",
+        abstract: paper.abstract || "",
+      },
+    });
   };
 
   const hasPdf = hasValidPdfUrl(paper.pdfUrl);
@@ -693,48 +709,72 @@ const PaperDetailPage = () => {
                 <span className="paper-ai-summary-tag">Academic Summary</span>
               </div>
 
-              <div className="paper-ai-summary-grid">
-                <div className="paper-ai-card">
-                  <div className="paper-ai-card-title">
-                    <span
-                      className="material-symbols-outlined"
-                      style={{ fontSize: "16px" }}
-                    >
-                      troubleshoot
-                    </span>
-                    Vấn đề nghiên cứu
+              {aiSummary ? (
+                <div className="paper-ai-summary-grid">
+                  <div className="paper-ai-card">
+                    <div className="paper-ai-card-title">
+                      <span
+                        className="material-symbols-outlined"
+                        style={{ fontSize: "16px" }}
+                      >
+                        troubleshoot
+                      </span>
+                      Vấn đề nghiên cứu
+                    </div>
+                    <p className="paper-ai-card-text">
+                      {aiSummary.researchProblem}
+                    </p>
                   </div>
-                  <p className="paper-ai-card-text">
-                    {aiSummary.researchProblem}
+                  <div className="paper-ai-card">
+                    <div className="paper-ai-card-title">
+                      <span
+                        className="material-symbols-outlined"
+                        style={{ fontSize: "16px" }}
+                      >
+                        schema
+                      </span>
+                      Phương pháp luận &amp; Cơ chế
+                    </div>
+                    <p className="paper-ai-card-text">{aiSummary.methodology}</p>
+                  </div>
+                  <div className="paper-ai-card">
+                    <div className="paper-ai-card-title">
+                      <span
+                        className="material-symbols-outlined"
+                        style={{ fontSize: "16px" }}
+                      >
+                        military_tech
+                      </span>
+                      Ý nghĩa thực tiễn
+                    </div>
+                    <p className="paper-ai-card-text">
+                      {aiSummary.practicalSignificance}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="paper-ai-cta-box">
+                  <p className="paper-ai-cta-text">
+                    Tài liệu này chưa có bản tóm tắt AI lưu sẵn. Nhấn{" "}
+                    <strong>Tóm tắt bằng AI ngay</strong> để Trợ lý AI phân tích
+                    vấn đề nghiên cứu, phương pháp luận và đóng góp thực tiễn trực
+                    tiếp từ bài báo.
                   </p>
-                </div>
-                <div className="paper-ai-card">
-                  <div className="paper-ai-card-title">
+                  <button
+                    type="button"
+                    onClick={handleAiSummarize}
+                    className="paper-ai-cta-btn"
+                  >
                     <span
                       className="material-symbols-outlined"
                       style={{ fontSize: "16px" }}
                     >
-                      schema
+                      auto_awesome
                     </span>
-                    Phương pháp luận &amp; Cơ chế
-                  </div>
-                  <p className="paper-ai-card-text">{aiSummary.methodology}</p>
+                    <span>Tóm tắt bằng AI ngay</span>
+                  </button>
                 </div>
-                <div className="paper-ai-card">
-                  <div className="paper-ai-card-title">
-                    <span
-                      className="material-symbols-outlined"
-                      style={{ fontSize: "16px" }}
-                    >
-                      military_tech
-                    </span>
-                    Ý nghĩa thực tiễn
-                  </div>
-                  <p className="paper-ai-card-text">
-                    {aiSummary.practicalSignificance}
-                  </p>
-                </div>
-              </div>
+              )}
             </div>
 
             <div className="paper-abstract-section">
@@ -782,6 +822,40 @@ const PaperDetailPage = () => {
                     <dt className="paper-dl-term">Hội nghị / Tạp chí</dt>
                     <dd className="paper-dl-desc">{paper.venue || "N/A"}</dd>
                   </div>
+                  {(paper.volume || paper.issue) && (
+                    <div className="paper-dl-row">
+                      <dt className="paper-dl-term">Tập / Số xuất bản</dt>
+                      <dd className="paper-dl-desc">
+                        {[paper.volume ? `Tập ${paper.volume}` : "", paper.issue ? `Số ${paper.issue}` : ""]
+                          .filter(Boolean)
+                          .join(" • ")}
+                      </dd>
+                    </div>
+                  )}
+                  {(paper.firstPage || paper.lastPage) && (
+                    <div className="paper-dl-row">
+                      <dt className="paper-dl-term">Trang tài liệu</dt>
+                      <dd className="paper-dl-desc">
+                        {paper.firstPage && paper.lastPage && paper.firstPage !== paper.lastPage
+                          ? `${paper.firstPage}–${paper.lastPage}`
+                          : paper.firstPage || paper.lastPage}
+                      </dd>
+                    </div>
+                  )}
+                  {paper.publisher && (
+                    <div className="paper-dl-row">
+                      <dt className="paper-dl-term">Nhà xuất bản</dt>
+                      <dd className="paper-dl-desc">{paper.publisher}</dd>
+                    </div>
+                  )}
+                  {paper.issn && (
+                    <div className="paper-dl-row">
+                      <dt className="paper-dl-term">Mã ISSN</dt>
+                      <dd className="paper-dl-desc" style={{ fontFamily: "monospace" }}>
+                        {paper.issn}
+                      </dd>
+                    </div>
+                  )}
                   <div className="paper-dl-row">
                     <dt className="paper-dl-term">Định danh DOI</dt>
                     <dd

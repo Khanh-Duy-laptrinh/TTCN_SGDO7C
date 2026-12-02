@@ -40,12 +40,18 @@ const buildQueryKey = (status, category, search, page) =>
 const ProjectListPage = () => {
   const {
     setProjectModalOpen,
-    setManuscriptModalOpen,
+    openManuscriptModal,
     updateProject,
     setAiContext,
+    setAiScope,
     setAiSuggestions,
+    pendingInvitations = [],
+    acceptProjectInvitation,
+    declineProjectInvitation,
+    showToast,
   } = useApp();
   const navigate = useNavigate();
+  const [respondingInviteId, setRespondingInviteId] = useState(null);
 
   // Khởi tạo state từ sessionStorage nếu người dùng vừa quay lại từ trang chi tiết
   const initialSession = useMemo(() => readProjectListSession(), []);
@@ -109,12 +115,18 @@ const ProjectListPage = () => {
 
   useEffect(() => {
     setAiContext("Danh sách Dự án nghiên cứu");
+    setAiScope({
+      projectId: null,
+      projectCode: "",
+      projectName: "",
+      paperId: null,
+    });
     setAiSuggestions([
-      "Làm thế nào để tổ chức cấu trúc dự án nghiên cứu hiệu quả?",
-      "Gợi ý cách phân loại tài liệu tham khảo theo từng đề tài",
-      "Cách đồng bộ bản thảo với danh mục trích dẫn dự án",
+      "Tôi đang có những nhiệm vụ nào sắp đến hạn trên các dự án?",
+      "Làm thế nào để tổ chức tài liệu tham khảo hiệu quả theo từng dự án?",
+      "Gợi ý phương pháp phản biện một nhận định khoa học",
     ]);
-  }, [setAiContext, setAiSuggestions]);
+  }, [setAiContext, setAiScope, setAiSuggestions]);
 
   // --------------------------------------------------------------------------
   // [CƠ CHẾ]: Tải tối đa 10 dự án theo bộ lọc/trang hiện tại và lưu vào sessionStorage
@@ -265,6 +277,43 @@ const ProjectListPage = () => {
     }
   };
 
+  // Phản hồi lời mời tham gia dự án (Chấp nhận / Từ chối)
+  const handleAcceptInvite = async (inv) => {
+    try {
+      setRespondingInviteId(inv.project_id);
+      await acceptProjectInvitation(inv.project_id);
+      await loadProjects();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Không thể chấp nhận lời mời.",
+        "error",
+      );
+    } finally {
+      setRespondingInviteId(null);
+    }
+  };
+
+  const handleDeclineInvite = async (inv) => {
+    if (
+      !window.confirm(
+        `Bạn có chắc chắn muốn từ chối lời mời tham gia dự án "${inv.project_name}"?`,
+      )
+    ) {
+      return;
+    }
+    try {
+      setRespondingInviteId(inv.project_id);
+      await declineProjectInvitation(inv.project_id);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Không thể từ chối lời mời.",
+        "error",
+      );
+    } finally {
+      setRespondingInviteId(null);
+    }
+  };
+
   const handleStatusChange = (nextStatus) => {
     setFilterStatus(nextStatus);
     setCurrentPage(1);
@@ -315,6 +364,80 @@ const ProjectListPage = () => {
           </button>
         </div>
       </div>
+
+      {/* Danh sách lời mời tham gia dự án đang chờ phản hồi */}
+      {pendingInvitations.length > 0 && (
+        <section className="project-invitations-panel">
+          <div className="project-invitations-header">
+            <div className="project-invitations-title-wrap">
+              <span className="material-symbols-outlined project-invitations-icon">
+                mark_email_unread
+              </span>
+              <div>
+                <h2 className="project-invitations-title">
+                  Lời mời tham gia dự án ({pendingInvitations.length})
+                </h2>
+                <p className="project-invitations-subtitle">
+                  Bạn cần chấp nhận lời mời để chính thức tham gia và xem tài nguyên của dự án.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="project-invitations-list">
+            {pendingInvitations.map((inv) => {
+              const isBusy = respondingInviteId === inv.project_id;
+              return (
+                <div key={inv.id || inv.project_id} className="project-invite-card">
+                  <div className="project-invite-info">
+                    <div className="project-invite-badges">
+                      <span className="project-invite-code">{inv.project_code}</span>
+                      {inv.category && (
+                        <span className="project-invite-category">{inv.category}</span>
+                      )}
+                    </div>
+                    <h3 className="project-invite-name">{inv.project_name}</h3>
+                    {inv.description && (
+                      <p className="project-invite-desc">{inv.description}</p>
+                    )}
+                    <div className="project-invite-meta">
+                      <span>
+                        Chủ nhiệm: <strong>{inv.owner_name}</strong> ({inv.owner_email})
+                      </span>
+                      {inv.invited_at && (
+                        <>
+                          <span>•</span>
+                          <span>Mời ngày: {inv.invited_at}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="project-invite-actions">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleAcceptInvite(inv)}
+                      className="project-invite-accept-btn"
+                    >
+                      <span className="material-symbols-outlined">check_circle</span>
+                      <span>{isBusy ? "Đang xử lý..." : "Chấp nhận"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleDeclineInvite(inv)}
+                      className="project-invite-decline-btn"
+                    >
+                      <span className="material-symbols-outlined">cancel</span>
+                      <span>Từ chối</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {
     /* Filter and Search Bar */
@@ -569,9 +692,22 @@ const ProjectListPage = () => {
                     ) : (
                       <button
                         type="button"
-                        onClick={() => setManuscriptModalOpen(true)}
+                        onClick={() => {
+                          if (project.status === "ACTIVE") {
+                            openManuscriptModal(project);
+                          } else {
+                            saveSelectedProject(project);
+                            navigate(`/projects/${project.id}?tab=manuscripts`, {
+                              state: { project },
+                            });
+                          }
+                        }}
                         className="project-btn-manuscript"
-                        title="Tạo bản thảo mới cho dự án này"
+                        title={
+                          project.status === "ACTIVE"
+                            ? "Tạo bản thảo mới cho dự án này"
+                            : "Xem danh sách bản thảo của dự án"
+                        }
                       >
                         <span
                           className="material-symbols-outlined"

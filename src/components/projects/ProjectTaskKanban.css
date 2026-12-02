@@ -228,6 +228,26 @@
   color: #ffffff;
 }
 
+.kanban-ai-advisor-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border-radius: 9999px;
+  border: 1px solid #c7d2fe;
+  background: #f5f3ff;
+  color: #5138d6;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.kanban-ai-advisor-btn:hover {
+  background: #ede9fe;
+  border-color: #a78bfa;
+}
+
 .kanban-drag-tip {
   font-size: 11px;
   color: #64748b;

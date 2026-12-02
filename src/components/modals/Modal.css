@@ -298,6 +298,102 @@
   flex-direction: column;
 }
 
+/* Thẻ chọn Mẫu bản thảo (Templates) trong ManuscriptModal */
+.template-picker-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  max-height: 250px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+@media (min-width: 640px) {
+  .template-picker-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.template-option-card {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: all 0.15s ease;
+}
+
+.template-option-card:hover {
+  border-color: #a5b4fc;
+  background: #ffffff;
+}
+
+.template-option-card.is-selected {
+  border-color: #5138d6;
+  background: #eef2ff;
+  box-shadow: 0 0 0 1px #5138d6;
+}
+
+.template-option-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.template-option-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.3;
+}
+
+.template-option-badge {
+  font-size: 10px;
+  font-family: monospace;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #5138d6;
+  border: 1px solid #c7d2fe;
+  flex-shrink: 0;
+}
+
+.template-option-desc {
+  margin: 0;
+  font-size: 11px;
+  color: #64748b;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.modal-project-lock-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #c7d2fe;
+  background: #eef2ff;
+  font-size: 12px;
+  color: #1e293b;
+}
+
+.modal-project-lock-code {
+  font-family: monospace;
+  font-weight: 700;
+  color: #5138d6;
+}
+
 .modal-warning {
   margin-top: 8px;
   padding: 10px 12px;

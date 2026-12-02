@@ -5,7 +5,7 @@ import "time"
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Hằng số trạng thái dự án và thành viên dự án
 // - Cách hoạt động : Dùng chung cho validation, service, repo tránh lệch chữ hoa/thường
-// - Lưu ý          : Đồng bộ 100% với chk_project_status (ACTIVE/COMPLETED/ARCHIVED/ON_HOLD) và project_member.status
+// - Lưu ý          : Đồng bộ 100% với chk_project_status và chk_project_member_status (INVITED/ACTIVE/LEFT)
 // --------------------------------------------------------------------------
 const (
 	StatusActive    = "ACTIVE"
@@ -13,24 +13,25 @@ const (
 	StatusArchived  = "ARCHIVED"
 	StatusOnHold    = "ON_HOLD"
 
-	MemberStatusActive = "ACTIVE"
-	MemberStatusLeft   = "LEFT"
+	MemberStatusInvited = "INVITED"
+	MemberStatusActive  = "ACTIVE"
+	MemberStatusLeft    = "LEFT"
 )
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Thực thể ánh xạ bảng project trong MySQL
 // - Cách hoạt động : CategoryID dùng *uint vì cột category_id cho phép NULL trong DB
-// - Lưu ý          : Cột project_name trong DB được ánh xạ vào trường Name
+// - Lưu ý          : Khai báo đầy đủ gorm:"column:..." để tránh GORM đổi sai tên cột
 // --------------------------------------------------------------------------
 type Project struct {
-	ID          uint      `json:"id" gorm:"primaryKey"`
-	OwnerID     uint      `json:"owner_id" gorm:"not null"`
-	CategoryID  *uint     `json:"category_id" gorm:"column:category_id"`
-	Name        string    `json:"name" gorm:"column:project_name;not null"`
-	Description string    `json:"description"`
+	ID          uint      `json:"id" gorm:"column:id;primaryKey;autoIncrement"`
+	OwnerID     uint      `json:"owner_id" gorm:"column:owner_id;not null;index"`
+	CategoryID  *uint     `json:"category_id" gorm:"column:category_id;index"`
+	Name        string    `json:"name" gorm:"column:project_name;size:200;not null"`
+	Description string    `json:"description" gorm:"column:description;type:text"`
 	Status      string    `json:"status" gorm:"column:status;size:30;not null;default:ACTIVE"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	CreatedAt   time.Time `json:"created_at" gorm:"column:created_at;autoCreateTime"`
+	UpdatedAt   time.Time `json:"updated_at" gorm:"column:updated_at;autoUpdateTime"`
 }
 
 func (Project) TableName() string {

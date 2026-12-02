@@ -313,7 +313,8 @@ func (ctrl *Controller) GetProjectMembers(c *gin.Context) {
 		return
 	}
 
-	members, err := ctrl.service.GetProjectMembers(c.Request.Context(), userID, projectID)
+	includeInvited := strings.EqualFold(strings.TrimSpace(c.Query("include_invited")), "true")
+	members, err := ctrl.service.GetProjectMembers(c.Request.Context(), userID, projectID, includeInvited)
 	if err != nil {
 		if errors.Is(err, projectservice.ErrNotFound) {
 			c.JSON(http.StatusNotFound, gin.H{
@@ -377,9 +378,9 @@ func (ctrl *Controller) AddProjectMember(c *gin.Context) {
 			})
 			return
 		}
-		if errors.Is(err, projectservice.ErrMemberExists) {
+		if errors.Is(err, projectservice.ErrMemberExists) || errors.Is(err, projectservice.ErrInvitationPending) {
 			c.JSON(http.StatusConflict, gin.H{
-				"message": "Người dùng này đã là thành viên của dự án",
+				"message": err.Error(),
 			})
 			return
 		}
@@ -389,7 +390,7 @@ func (ctrl *Controller) AddProjectMember(c *gin.Context) {
 			})
 			return
 		}
-		if errors.Is(err, projectservice.ErrTargetUserInactive) {
+		if errors.Is(err, projectservice.ErrTargetUserInactive) || errors.Is(err, projectservice.ErrProjectNotActive) {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"message": err.Error(),
 			})
@@ -457,6 +458,74 @@ func (ctrl *Controller) RemoveProjectMember(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"message": "Đã xóa thành viên khỏi dự án thành công",
+		"message": "Đã cập nhật thành viên dự án thành công",
 	})
+}
+
+// GetMyInvitations xử lý GET /api/projects/invitations liệt kê các lời mời tham gia dự án của người dùng hiện tại
+func (ctrl *Controller) GetMyInvitations(c *gin.Context) {
+	userID, ok := getUserID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"message": "Không tìm thấy thông tin xác thực"})
+		return
+	}
+
+	invitations, err := ctrl.service.GetMyInvitations(c.Request.Context(), userID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Không thể tải danh sách lời mời tham gia dự án"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"invitations": invitations})
+}
+
+// AcceptInvitation xử lý POST /api/projects/:id/invitation/accept chấp nhận lời mời vào dự án
+func (ctrl *Controller) AcceptInvitation(c *gin.Context) {
+	userID, ok := getUserID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"message": "Không tìm thấy thông tin xác thực"})
+		return
+	}
+	projectID, err := parseProjectID(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Mã ID dự án không hợp lệ"})
+		return
+	}
+
+	proj, err := ctrl.service.AcceptInvitation(c.Request.Context(), userID, projectID)
+	if err != nil {
+		if errors.Is(err, projectservice.ErrNotFound) || errors.Is(err, projectservice.ErrInvitationNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"message": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Không thể chấp nhận lời mời tham gia dự án"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"message": "Bạn đã tham gia dự án thành công!",
+		"project": proj,
+	})
+}
+
+// DeclineInvitation xử lý POST /api/projects/:id/invitation/decline từ chối lời mời vào dự án
+func (ctrl *Controller) DeclineInvitation(c *gin.Context) {
+	userID, ok := getUserID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"message": "Không tìm thấy thông tin xác thực"})
+		return
+	}
+	projectID, err := parseProjectID(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Mã ID dự án không hợp lệ"})
+		return
+	}
+
+	if err := ctrl.service.DeclineInvitation(c.Request.Context(), userID, projectID); err != nil {
+		if errors.Is(err, projectservice.ErrInvitationNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"message": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"message": "Không thể từ chối lời mời tham gia dự án"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "Đã từ chối lời mời tham gia dự án"})
 }

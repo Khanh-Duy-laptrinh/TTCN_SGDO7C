@@ -301,6 +301,18 @@
   color: #15803d;
 }
 
+.add-paper-lock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #b45309;
+  background: #fef3c7;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
 .add-paper-row-actions {
   flex-shrink: 0;
 }

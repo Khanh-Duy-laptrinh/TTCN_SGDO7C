@@ -37,9 +37,11 @@ type SearchDocumentsResponse struct {
 	ExternalWarning string               `json:"external_warning,omitempty"`
 }
 
-// WorkAuthorInfo chuẩn hóa tác giả kèm đơn vị công tác & ORCID khi lưu/trả JSON
+// WorkAuthorInfo chuẩn hóa tác giả kèm họ/tên, đơn vị công tác & ORCID khi lưu/trả JSON
 type WorkAuthorInfo struct {
 	Name        string `json:"name"`
+	GivenName   string `json:"given_name,omitempty"`
+	FamilyName  string `json:"family_name,omitempty"`
 	Affiliation string `json:"affiliation,omitempty"`
 	ORCID       string `json:"orcid,omitempty"`
 }
@@ -54,11 +56,19 @@ type EntitySearchResult struct {
 	Authors         string       `json:"authors" gorm:"type:json"`
 	Abstract        string       `json:"abstract"`
 	PublicationYear uint16       `json:"publication_year"`
-	Venue           string       `json:"venue" gorm:"size:500"`         // Tạp chí/hội nghị
+	Venue           string       `json:"venue" gorm:"size:500"` // Tạp chí/hội nghị
+	Volume          string       `json:"volume,omitempty"`
+	Issue           string       `json:"issue,omitempty"`
+	FirstPage       string       `json:"first_page,omitempty"`
+	LastPage        string       `json:"last_page,omitempty"`
+	Publisher       string       `json:"publisher,omitempty"`
+	ISSN            string       `json:"issn,omitempty"`
+	Language        string       `json:"language,omitempty"`
 	DOI             string       `json:"doi" gorm:"size:255;index"`     // mã định danh vĩnh viễn
 	CitationCount   uint64       `json:"citation_count"`                // Số lần trích dẫn
 	IsOpenAccess    bool         `json:"is_open_access"`                // Bài có toàn văn mở hay không
 	OAStatus        string       `json:"oa_status"`                     // Trạng thái OA (gold, green, hybrid, bronze, closed)
+	DocumentType    string       `json:"document_type,omitempty"`
 	OpenAccessURL   string       `json:"open_access_url"`               // URL bản mở trực tiếp từ OpenAlex
 	DocumentURL     string       `json:"document_url" gorm:"size:2048"` // Trang gốc nhà xuất bản / DOI
 	FileURL         string       `json:"file_url" gorm:"size:2048"`     // Đường dẫn file PDF hợp lệ (rỗng nếu không có)
@@ -70,9 +80,17 @@ type WorkItem struct { // Mô tả một bài báo từ OpenAlex API
 	ID              string           `json:"id"`
 	DOI             string           `json:"doi"`
 	Title           string           `json:"title"`
+	Type            string           `json:"type"`
+	Language        string           `json:"language"`
 	PublicationYear int              `json:"publication_year"`
 	CitedByCount    int              `json:"cited_by_count"`
 	AbstractIndex   map[string][]int `json:"abstract_inverted_index"`
+	Biblio          struct {
+		Volume    string `json:"volume"`
+		Issue     string `json:"issue"`
+		FirstPage string `json:"first_page"`
+		LastPage  string `json:"last_page"`
+	} `json:"biblio"`
 	Authorships     []struct {
 		Author struct {
 			DisplayName string `json:"display_name"`
@@ -87,7 +105,10 @@ type WorkItem struct { // Mô tả một bài báo từ OpenAlex API
 		LandingPageURL string `json:"landing_page_url"`
 		PdfURL         string `json:"pdf_url"`
 		Source         struct {
-			DisplayName string `json:"display_name"`
+			DisplayName          string   `json:"display_name"`
+			IssnL                string   `json:"issn_l"`
+			Issn                 []string `json:"issn"`
+			HostOrganizationName string   `json:"host_organization_name"`
 		} `json:"source"`
 	} `json:"primary_location"`
 	BestOALocation *struct { // Bản Open Access tối ưu nhất do OpenAlex xác thực

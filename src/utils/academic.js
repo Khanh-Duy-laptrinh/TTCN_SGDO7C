@@ -80,12 +80,19 @@ function filterPapers(papers, query, categoryFilter = "") {
 //                    không kết thúc bằng .pdf để ẩn nút PDF khi không có file thật
 // - Lưu ý          : Đồng bộ quy tắc với SanitizePDFURL phía Go Backend
 // --------------------------------------------------------------------------
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Kiểm tra URL có phải nguồn PDF trực tiếp hợp lệ hay không
+// - Cách hoạt động : Loại bỏ link trang HTML/landing page (doi.org, /abstract,
+//                    /doi/, /document/...) và yêu cầu dấu hiệu tải PDF rõ ràng
+//                    đồng bộ 100% với SanitizePDFURL ở Backend.
+// - Lưu ý          : Chấp nhận đường dẫn nội bộ "/" trừ file .html/.htm.
+// --------------------------------------------------------------------------
 function hasValidPdfUrl(rawUrl) {
   const trimmed = String(rawUrl || "").trim();
   if (!trimmed) return false;
   const lower = trimmed.toLowerCase();
   if (lower.startsWith("/") && !lower.startsWith("//")) {
-    return true;
+    return !lower.endsWith(".html") && !lower.endsWith(".htm");
   }
   if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
     return false;
@@ -106,7 +113,30 @@ function hasValidPdfUrl(rawUrl) {
     ) {
       return false;
     }
-    return true;
+    if (
+      pathLower.endsWith(".html") ||
+      pathLower.endsWith(".htm") ||
+      pathLower.includes("/abstract") ||
+      pathLower.includes("/doi/") ||
+      (pathLower.includes("/document/") && !pathLower.includes("pdf")) ||
+      (pathLower.includes("/article/") &&
+        !pathLower.includes("pdf") &&
+        !pathLower.includes("download"))
+    ) {
+      return false;
+    }
+    return (
+      isExplicitPdf ||
+      pathLower.includes("/pdf") ||
+      lower.includes(".pdf?") ||
+      lower.includes(".pdf#") ||
+      lower.includes("pdf=") ||
+      lower.includes("format=pdf") ||
+      lower.includes("type=printable") ||
+      pathLower.includes("/download") ||
+      pathLower.includes("/bitstream/") ||
+      lower.includes("viewcontent")
+    );
   } catch {
     return false;
   }
@@ -208,6 +238,13 @@ function normalizeDocumentRecord(item = {}) {
         ? publicationYear
         : null,
     venue: String(item.venue || "").trim(),
+    volume: String(item.volume || "").trim(),
+    issue: String(item.issue || "").trim(),
+    firstPage: String(item.first_page || item.firstPage || "").trim(),
+    lastPage: String(item.last_page || item.lastPage || "").trim(),
+    publisher: String(item.publisher || "").trim(),
+    issn: String(item.issn || "").trim(),
+    language: String(item.language || "").trim(),
     doi: rawDoi,
     citationCount:
       Number(item.citation_count ?? item.citationCount ?? item.citationsCount) ||
@@ -219,12 +256,21 @@ function normalizeDocumentRecord(item = {}) {
     oaStatus: String(item.oa_status || item.oaStatus || "")
       .trim()
       .toLowerCase(),
+    documentType: String(item.document_type || item.documentType || "").trim(),
     openAccessURL: String(
       item.open_access_url || item.openAccessURL || "",
     ).trim(),
     documentUrl,
     pdfUrl,
     hasPdf: Boolean(pdfUrl),
+    processingStatus: String(
+      item.processing_status || item.processingStatus || "PENDING",
+    )
+      .trim()
+      .toUpperCase(),
+    processingError: String(
+      item.processing_error || item.processingError || "",
+    ).trim(),
     projects: Array.isArray(item.projects) ? item.projects : [],
     referenceId: item.reference_id || item.referenceId || null,
   };
@@ -232,15 +278,26 @@ function normalizeDocumentRecord(item = {}) {
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Sinh chuỗi trích dẫn học thuật chuẩn IEEE, APA 7th và BibTeX
-// - Cách hoạt động : Tách họ/tên tác giả thông minh để định dạng chuẩn xuất bản quốc tế
-// - Lưu ý          : Dùng trực tiếp cho Hộp Trích dẫn 1 chạm trên PaperDetailPage
+// - Cách hoạt động : Tách họ/tên tác giả thông minh và lồng ghép các thông tin
+//                    xuất bản chi tiết (volume, issue, first_page-last_page, publisher, issn)
+// - Lưu ý          : Nhận tham số citationIndex để đánh số [1], [2]... động trong bản thảo
 // --------------------------------------------------------------------------
-function formatAcademicCitation(paper = {}, style = "IEEE") {
+function formatAcademicCitation(paper = {}, style = "IEEE", citationIndex = 1) {
   const authors = Array.isArray(paper.authors)
     ? paper.authors
     : parseAuthorsList(paper.authors);
   const title = String(paper.title || "Untitled").trim();
   const venue = String(paper.venue || "OpenResearch").trim();
+  const volume = String(paper.volume || "").trim();
+  const issue = String(paper.issue || "").trim();
+  const firstPage = String(paper.first_page || paper.firstPage || "").trim();
+  const lastPage = String(paper.last_page || paper.lastPage || "").trim();
+  const publisher = String(paper.publisher || "").trim();
+  const issn = String(paper.issn || "").trim();
+  const pageRange =
+    firstPage && lastPage && firstPage !== lastPage
+      ? `${firstPage}-${lastPage}`
+      : firstPage || lastPage;
   const year = paper.year || "n.d.";
   const cleanDoi = String(paper.doi || "")
     .trim()
@@ -292,7 +349,7 @@ function formatAcademicCitation(paper = {}, style = "IEEE") {
         .replace(/[^a-z0-9]/g, "") || "ref";
     const citeKey = `${authorLast}${year === "n.d." ? "" : year}${firstWord}`;
     const authorStr = authors.map((a) => a.name).join(" and ") || "Unknown";
-    return `@article{${citeKey},\n  author  = {${authorStr}},\n  title   = {${title}},\n  journal = {${venue}},\n  year    = {${year}}${cleanDoi ? `,\n  doi     = {${cleanDoi}}` : ""}\n}`;
+    return `@article{${citeKey},\n  author    = {${authorStr}},\n  title     = {${title}},\n  journal   = {${venue}},${volume ? `\n  volume    = {${volume}},` : ""}${issue ? `\n  number    = {${issue}},` : ""}${pageRange ? `\n  pages     = {${pageRange.replace("-", "--")}},` : ""}${publisher ? `\n  publisher = {${publisher}},` : ""}${issn ? `\n  issn      = {${issn}},` : ""}\n  year      = {${year}}${cleanDoi ? `,\n  doi       = {${cleanDoi}}` : ""}\n}`;
   }
 
   if (upperStyle === "APA") {
@@ -305,7 +362,14 @@ function formatAcademicCitation(paper = {}, style = "IEEE") {
     } else if (formatted.length > 20) {
       authorPart = `${formatted.slice(0, 19).join(", ")}, ... ${formatted[formatted.length - 1]}`;
     }
-    return `${authorPart} (${year}). ${title}. ${venue}.${doiLink ? ` ${doiLink}` : ""}`;
+    const volIssue = volume
+      ? issue
+        ? `, ${volume}(${issue})`
+        : `, ${volume}`
+      : "";
+    const pagesPart = pageRange ? `, ${pageRange}` : "";
+    const publisherPart = publisher ? ` ${publisher}.` : "";
+    return `${authorPart} (${year}). ${title}. ${venue}${volIssue}${pagesPart}.${publisherPart}${doiLink ? ` ${doiLink}` : ""}`;
   }
 
   // Mặc định chuẩn IEEE
@@ -320,7 +384,42 @@ function formatAcademicCitation(paper = {}, style = "IEEE") {
   } else if (ieeeFormatted.length > 6) {
     ieeeAuthorPart = `${ieeeFormatted[0]} et al.`;
   }
-  return `[1] ${ieeeAuthorPart}, "${title}," ${venue}, ${year}${cleanDoi ? `, doi: ${cleanDoi}` : ""}.`;
+  const ieeeMetaParts = [venue];
+  if (volume) ieeeMetaParts.push(`vol. ${volume}`);
+  if (issue) ieeeMetaParts.push(`no. ${issue}`);
+  if (pageRange) ieeeMetaParts.push(`pp. ${pageRange}`);
+  ieeeMetaParts.push(String(year));
+  if (cleanDoi) ieeeMetaParts.push(`doi: ${cleanDoi}`);
+  return `[${citationIndex}] ${ieeeAuthorPart}, "${title}," ${ieeeMetaParts.join(", ")}.`;
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Sinh nhãn trích dẫn nội văn bản (Inline Citation) theo IEEE / APA 7th
+// - Cách hoạt động : IEEE trả "[1]", "[2]" theo thứ tự; APA trả "(Họ, Năm)" hoặc "(Họ et al., Năm)"
+// - Lưu ý          : Dùng đồng bộ cho CitationNode trong TipTap Editor
+// --------------------------------------------------------------------------
+function formatInTextCitation(paper = {}, citationIndex = 1, style = "IEEE") {
+  const upperStyle = String(style || "IEEE").toUpperCase();
+  if (upperStyle === "IEEE") {
+    return `[${citationIndex}]`;
+  }
+  const authors = Array.isArray(paper.authors)
+    ? paper.authors
+    : parseAuthorsList(paper.authors);
+  const year = paper.year || "n.d.";
+  const lastNameOf = (fullName) => {
+    const parts = String(fullName || "")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    return parts.length > 0 ? parts[parts.length - 1] : "Author";
+  };
+  if (authors.length === 0) return `(Tài liệu, ${year})`;
+  if (authors.length === 1) return `(${lastNameOf(authors[0].name)}, ${year})`;
+  if (authors.length === 2) {
+    return `(${lastNameOf(authors[0].name)} & ${lastNameOf(authors[1].name)}, ${year})`;
+  }
+  return `(${lastNameOf(authors[0].name)} et al., ${year})`;
 }
 
 export {
@@ -329,6 +428,7 @@ export {
   filterTasks,
   formatAcademicCitation,
   formatCitation,
+  formatInTextCitation,
   generateBibtex,
   hasValidPdfUrl,
   normalizeDocumentRecord,

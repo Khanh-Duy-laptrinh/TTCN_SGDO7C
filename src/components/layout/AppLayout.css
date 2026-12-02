@@ -13,7 +13,7 @@
   position: relative;
   margin-left: 248px;
   width: calc(100% - 248px);
-  padding-top: 64px;
+  padding-top: 0;
   height: 100vh;
   display: flex;
   flex-direction: column;
@@ -22,9 +22,47 @@
   transition: all 200ms;
 }
 
+.app-layout-content.app-layout-focus {
+  margin-left: 0;
+  width: 100%;
+  padding-top: 0;
+}
+
 .app-layout-main {
   flex: 1;
   height: 100%;
   overflow-y: auto;
   background: #f7f7fc;
+}
+
+@media (max-width: 960px) {
+  .app-layout-content {
+    margin-left: 0;
+    width: 100%;
+    height: auto;
+    min-height: 100vh;
+  }
+}
+
+/* Chế độ In / Xuất PDF WYSIWYG: gỡ bỏ khung cuộn 100vh để trình duyệt in trọn nhiều trang A4 */
+@media print {
+  .app-layout,
+  .app-layout-content,
+  .app-layout-main {
+    height: auto !important;
+    min-height: 0 !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    display: block !important;
+  }
+
+  .app-sidebar,
+  .ai-assistant,
+  .modal-overlay,
+  .toast {
+    display: none !important;
+  }
 }
