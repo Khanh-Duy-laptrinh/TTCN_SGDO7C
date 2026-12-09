@@ -4,9 +4,10 @@ import "encoding/json"
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Thống kê tổng hợp ẩn danh cho màn hình Tổng quan Quản trị (Admin)
-// - Cách hoạt động : Chỉ chứa các con số đếm COUNT(*) cấp toàn hệ thống; tuyệt đối
-//                    không trả về tên dự án, bản thảo hay nội dung nghiên cứu riêng tư
-// - Lưu ý          : Tuân thủ tuyệt đối quy tắc bảo mật dữ liệu nghiên cứu cá nhân
+//   - Cách hoạt động : Chỉ chứa các con số đếm COUNT(*) cấp toàn hệ thống; tuyệt đối
+//     không trả về tên dự án, bản thảo hay nội dung nghiên cứu riêng tư
+//   - Lưu ý          : Tuân thủ tuyệt đối quy tắc bảo mật dữ liệu nghiên cứu cá nhân
+//
 // --------------------------------------------------------------------------
 type AdminUsersSummary struct {
 	Total        int64 `json:"total"`
@@ -33,21 +34,35 @@ type AdminOverviewResponse struct {
 
 // AdminUserItem đại diện thông tin hành chính 1 tài khoản hiển thị trong bảng Quản trị
 type AdminUserItem struct {
-	ID        uint   `json:"id"`
-	UserName  string `json:"user_name"`
-	Email     string `json:"email"`
-	RoleID    uint   `json:"role_id"`
-	RoleName  string `json:"role_name"`
-	AvatarURL string `json:"avatar_url"`
-	Status    string `json:"status"`
-	CreatedAt string `json:"created_at"`
+	ID                 uint   `json:"id"`
+	UserName           string `json:"user_name"`
+	Email              string `json:"email"`
+	RoleID             uint   `json:"role_id"`
+	RoleName           string `json:"role_name"`
+	AvatarURL          string `json:"avatar_url"`
+	Status             string `json:"status"`
+	MustChangePassword bool   `json:"must_change_password"`
+	CreatedAt          string `json:"created_at"`
 }
 
 type AdminUserListResponse struct {
-	Users []AdminUserItem `json:"users"`
-	Total int64           `json:"total"`
-	Page  int             `json:"page"`
-	Limit int             `json:"limit"`
+	Users          []AdminUserItem `json:"users"`
+	Total          int64           `json:"total"`
+	Page           int             `json:"page"`
+	Limit          int             `json:"limit"`
+	SMTPConfigured bool            `json:"smtp_configured"`
+}
+
+// ResetUserPasswordResponse báo cáo kết quả cấp lại mật khẩu tạm thời và trạng thái gửi Email tự động
+type ResetUserPasswordResponse struct {
+	Message            string `json:"message"`
+	Email              string `json:"email"`
+	UserName           string `json:"user_name"`
+	EmailSent          bool   `json:"email_sent"`
+	SMTPConfigured     bool   `json:"smtp_configured"`
+	EmailError         string `json:"email_error,omitempty"`
+	TemporaryPassword  string `json:"temporary_password,omitempty"`
+	MustChangePassword bool   `json:"must_change_password"`
 }
 
 // AdminTemplateItem ánh xạ mẫu cấu trúc bài báo kèm lượt sử dụng ẩn danh

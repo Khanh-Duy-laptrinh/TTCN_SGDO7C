@@ -17,14 +17,15 @@ type AuthResponse struct {
 // - Lưu ý          : Không bao giờ trả về password_hash
 // --------------------------------------------------------------------------
 type UserProfileResponse struct {
-	Id        uint      `json:"id"`
-	RoleId    uint      `json:"role_id"`
-	RoleName  string    `json:"role_name"`
-	UserName  string    `json:"user_name"`
-	Email     string    `json:"email"`
-	AvatarUrl *string   `json:"avatar_url"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
+	Id                 uint      `json:"id"`
+	RoleId             uint      `json:"role_id"`
+	RoleName           string    `json:"role_name"`
+	UserName           string    `json:"user_name"`
+	Email              string    `json:"email"`
+	AvatarUrl          *string   `json:"avatar_url"`
+	Status             string    `json:"status"`
+	MustChangePassword bool      `json:"must_change_password"`
+	CreatedAt          time.Time `json:"created_at"`
 }
 
 type Claims struct {

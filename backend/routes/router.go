@@ -133,6 +133,7 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 		}
 		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		c.Writer.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-Latex-Figures-Count, X-Latex-Warnings-Count")
 
 		if c.Request.Method == "OPTIONS" {
 			c.AbortWithStatus(204)
@@ -150,6 +151,8 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 	// Routes cho Auth & Hồ sơ cá nhân
 	router.POST("/api/auth/register", userController.Register)
 	router.POST("/api/auth/login", userController.Login)
+	router.POST("/api/auth/forgot-password", userController.ForgotPassword)
+	router.POST("/api/auth/reset-password-otp", userController.ConfirmResetOTP)
 	router.GET("/api/auth/me", authMiddleware, userController.GetMe)
 	router.POST("/api/auth/logout", userController.Logout)
 	router.PUT("/api/auth/profile", authMiddleware, userController.UpdateProfile)
@@ -196,6 +199,7 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 		projects.DELETE("/:id", projectController.DeleteProject)
 		projects.GET("/:id/members", projectController.GetProjectMembers)
 		projects.POST("/:id/members", projectController.AddProjectMember)
+		projects.PATCH("/:id/members/:userId/role", projectController.UpdateProjectMemberRole)
 		projects.DELETE("/:id/members/:userId", projectController.RemoveProjectMember)
 
 		// Quản lý tài liệu tham khảo của dự án (Reference Documents) & đồng bộ kho Vector RAG
@@ -229,6 +233,7 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 		projects.POST("/:id/papers/:paperId/versions", paperController.CreateVersionSnapshot)
 		projects.GET("/:id/papers/:paperId/versions/:versionId", paperController.GetVersionDetail)
 		projects.GET("/:id/papers/:paperId/history", paperController.GetPaperHistory)
+		projects.GET("/:id/papers/:paperId/export-latex", paperController.ExportLaTeX)
 	}
 
 	// Routes cho Tìm kiếm & Lưu Tài liệu (yêu cầu đăng nhập + tài khoản Researcher ACTIVE)

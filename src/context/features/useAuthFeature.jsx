@@ -24,6 +24,9 @@ const normalizeUser = (rawUser) => {
     title: isAdmin ? "Quản trị viên hệ thống" : "Nghiên cứu sinh",
     institution: "Trường Đại học Công nghệ Sài Gòn (STU)",
     email: rawUser.email,
+    mustChangePassword: Boolean(
+      rawUser.must_change_password ?? rawUser.mustChangePassword,
+    ),
     avatarText: (displayName || "N")[0].toUpperCase(),
     avatarUrl: rawUser.avatar_url || "",
   };
@@ -124,7 +127,7 @@ export const useAuthFeature = (showToast) => {
     return normalized;
   };
 
-  // Đổi mật khẩu cá nhân sau khi xác minh mật khẩu hiện tại
+  // Đổi mật khẩu cá nhân sau khi xác minh mật khẩu hiện tại (tự tắt cờ mustChangePassword)
   const changePassword = async ({ currentPassword, newPassword }) => {
     const response = await fetch(`${API_BASE}/api/auth/password`, {
       method: "PUT",
@@ -139,7 +142,52 @@ export const useAuthFeature = (showToast) => {
     if (!response.ok) {
       throw new Error(data.message || "Không thể đổi mật khẩu");
     }
+    if (data.user) {
+      setUser(normalizeUser(data.user));
+    } else {
+      setUser((prev) => (prev ? { ...prev, mustChangePassword: false } : prev));
+    }
     showToast(data.message || "Đổi mật khẩu thành công!", "success");
+    return data.user || null;
+  };
+
+  // Bước 1 Quên mật khẩu: Gửi mã OTP 6 số xác minh qua Email
+  const requestForgotPasswordOTP = async (email) => {
+    const response = await fetch(`${API_BASE}/api/auth/forgot-password`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: String(email || "").trim() }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.message || "Không thể gửi mã OTP khôi phục mật khẩu");
+    }
+    showToast(
+      data.message || "Đã gửi mã OTP 6 số tới email của bạn!",
+      "info",
+    );
+    return data;
+  };
+
+  // Bước 2 Quên mật khẩu: Xác minh OTP 6 số & nhận mật khẩu tạm thời qua Email
+  const confirmForgotPasswordOTP = async (email, otp) => {
+    const response = await fetch(`${API_BASE}/api/auth/reset-password-otp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: String(email || "").trim(),
+        otp: String(otp || "").trim(),
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.message || "Mã OTP không chính xác hoặc đã hết hạn");
+    }
+    showToast(
+      data.message || "Mật khẩu tạm thời mới đã được gửi về email của bạn!",
+      "success",
+    );
+    return data;
   };
 
   const register = async (userName, email, password) => {
@@ -186,6 +234,8 @@ export const useAuthFeature = (showToast) => {
     logout,
     updateProfile,
     changePassword,
+    requestForgotPasswordOTP,
+    confirmForgotPasswordOTP,
     refreshUser: fetchCurrentUser,
   };
 };

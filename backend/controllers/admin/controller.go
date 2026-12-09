@@ -99,15 +99,16 @@ func (ctrl *Controller) ResetUserPassword(c *gin.Context) {
 
 	var req adminmodel.ResetUserPasswordRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"message": "Mật khẩu cấp lại phải có từ 8 đến 128 ký tự"})
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Mật khẩu cấp lại phải có từ 8 đến 128 ký tự (hoặc chọn tự động sinh mật khẩu)"})
 		return
 	}
 
-	if svcErr := ctrl.service.ResetUserPassword(c.Request.Context(), adminID, targetUserIDValue(targetID), req); svcErr != nil {
+	resp, svcErr := ctrl.service.ResetUserPassword(c.Request.Context(), adminID, targetUserIDValue(targetID), req)
+	if svcErr != nil {
 		c.JSON(svcErr.StatusCode, gin.H{"message": svcErr.Message})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "Đã đặt lại mật khẩu cho tài khoản thành công!"})
+	c.JSON(http.StatusOK, resp)
 }
 
 func targetUserIDValue(id uint) uint {

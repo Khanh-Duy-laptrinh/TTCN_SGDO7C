@@ -293,6 +293,29 @@ export const ProjectTaskModal = ({
     return () => window.removeEventListener("keydown", handleEsc);
   }, [isOpen, isSubmitting, onClose]);
 
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Tính bảng màu & bảng tên khử trùng thành viên TRƯỚC early return
+  // - Cách hoạt động : Khai báo 2 useMemo cố định trước lệnh `if (!isOpen) return null`
+  // - Lưu ý          : Bắt buộc tuân thủ Rules of Hooks của React để khi mở modal
+  //                    từ trạng thái đóng không bị lệch số lượng hook gây trắng màn hình
+  // --------------------------------------------------------------------------
+  const effectiveColorMap = useMemo(() => {
+    if (memberColorMap && Object.keys(memberColorMap).length > 0) {
+      return memberColorMap;
+    }
+    return buildMemberColorMap(members);
+  }, [memberColorMap, members]);
+
+  const effectiveNameMap = useMemo(() => {
+    if (
+      memberDisplayNameMap &&
+      Object.keys(memberDisplayNameMap).length > 0
+    ) {
+      return memberDisplayNameMap;
+    }
+    return buildMemberDisplayNameMap(members);
+  }, [memberDisplayNameMap, members]);
+
   if (!isOpen) return null;
 
   const toggleAssignee = (userId) => {
@@ -608,22 +631,6 @@ export const ProjectTaskModal = ({
   const canEditContent = Boolean(
     isProjectActive && task && !isFrozen && (isOwner || task.is_assignee),
   );
-  const effectiveColorMap = useMemo(() => {
-    if (memberColorMap && Object.keys(memberColorMap).length > 0) {
-      return memberColorMap;
-    }
-    return buildMemberColorMap(members);
-  }, [memberColorMap, members]);
-  // Bảng tên khử trùng: ưu tiên truyền từ Kanban (đủ danh sách kể cả khi Member xem chi tiết)
-  const effectiveNameMap = useMemo(() => {
-    if (
-      memberDisplayNameMap &&
-      Object.keys(memberDisplayNameMap).length > 0
-    ) {
-      return memberDisplayNameMap;
-    }
-    return buildMemberDisplayNameMap(members);
-  }, [memberDisplayNameMap, members]);
   const priorityMeta = getPriorityMeta(task?.priority);
   const visibleComments = showSystemLogs
     ? comments
@@ -805,7 +812,11 @@ export const ProjectTaskModal = ({
                             />
                             <span>
                               {getMemberDisplayName(member, effectiveNameMap)}
-                              {member.is_owner ? " (Chủ nhiệm)" : ""}
+                              {member.is_primary_owner
+                                ? " (Chủ nhiệm chính)"
+                                : member.is_owner
+                                  ? " (Đồng chủ nhiệm)"
+                                  : ""}
                             </span>
                           </span>
                         );
@@ -1153,7 +1164,9 @@ export const ProjectTaskModal = ({
                                 </span>
                                 {c.is_owner && (
                                   <span className="task-comment-role-tag">
-                                    Chủ nhiệm
+                                    {c.is_primary_owner
+                                      ? "Chủ nhiệm chính"
+                                      : "Đồng chủ nhiệm"}
                                   </span>
                                 )}
                                 {isRevision && (
@@ -1372,7 +1385,11 @@ export const ProjectTaskModal = ({
                           <span className="task-assignee-meta">
                             <span className="task-assignee-name">
                               {getMemberDisplayName(member, effectiveNameMap)}
-                              {member.is_owner ? " (Chủ nhiệm)" : ""}
+                              {member.is_primary_owner
+                                ? " (Chủ nhiệm chính)"
+                                : member.is_owner
+                                  ? " (Đồng chủ nhiệm)"
+                                  : ""}
                             </span>
                             <span className="task-assignee-email">
                               {member.email}

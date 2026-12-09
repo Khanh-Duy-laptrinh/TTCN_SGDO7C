@@ -44,6 +44,7 @@ const ProjectDetailPage = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const {
+    user: currentUser,
     openManuscriptModal,
     fetchProjectPapers,
     updatePaperMeta,
@@ -79,6 +80,14 @@ const ProjectDetailPage = () => {
   const [taskRefreshKey, setTaskRefreshKey] = useState(0);
   const [refSearchTerm, setRefSearchTerm] = useState("");
   const [syncingRag, setSyncingRag] = useState(false);
+  const [syncingDocId, setSyncingDocId] = useState(null);
+
+  const isPrimaryOwner = Boolean(
+    project?.isPrimaryOwner ??
+      (project?.ownerId &&
+        currentUser?.id &&
+        String(project.ownerId) === String(currentUser.id)),
+  );
 
   const fetchProjectReferences = useCallback(async () => {
     if (!id) return;
@@ -216,20 +225,37 @@ const ProjectDetailPage = () => {
     }
   };
 
+  // Đồng bộ hoặc thử tải lại PDF cho một bài báo tham khảo cụ thể
+  const handleSyncSingleDocRag = async (docId) => {
+    if (!project?.id || !docId || syncingRag || syncingDocId !== null) return;
+    setSyncingDocId(docId);
+    try {
+      await syncProjectRag(project.id, docId);
+      await fetchProjectReferences();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Không thể đồng bộ tài liệu vào AI RAG",
+        "error",
+      );
+    } finally {
+      setSyncingDocId(null);
+    }
+  };
+
   const handleProjectUpdated = useCallback((updated) => {
     setProject(updated);
     syncProjectToSession(updated);
   }, []);
 
   // --------------------------------------------------------------------------
-  // [CƠ CHẾ]: Xóa mềm dự án bằng cách chuyển trạng thái sang ARCHIVED qua API DELETE
+  // [CƠ CHẾ]: Xóa mềm dự án bằng cách chuyển trạng thái sang ARCHIVED (Đã ẩn) qua API DELETE
   // - Cách hoạt động : Hỏi xác nhận, gọi DELETE /api/projects/:id rồi cập nhật state + cache
-  // - Lưu ý          : Chỉ Chủ nhiệm đề tài hiện tại mới được phép lưu trữ dự án
+  // - Lưu ý          : Chỉ Chủ nhiệm chính hiện tại mới được phép đóng & ẩn dự án
   // --------------------------------------------------------------------------
   const handleArchiveProject = useCallback(async () => {
-    if (!project || !project.isOwner || project.status === "ARCHIVED") return;
+    if (!project || !isPrimaryOwner || project.status === "ARCHIVED") return;
     const confirmed = window.confirm(
-      `Bạn có chắc chắn muốn chuyển dự án "${project.name}" vào kho lưu trữ không?`,
+      `Bạn có chắc chắn muốn đóng & ẩn dự án "${project.name}" khỏi danh sách chính không?\n(Dữ liệu vẫn được bảo toàn; bạn có thể vào tab "Đã ẩn" để khôi phục bất cứ lúc nào.)`,
     );
     if (!confirmed) return;
 
@@ -240,7 +266,7 @@ const ProjectDetailPage = () => {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.message || "Không thể chuyển dự án vào kho lưu trữ.");
+        throw new Error(data.message || "Không thể đóng & ẩn dự án.");
       }
       if (data.project) {
         const updated = toProject(data.project);
@@ -249,22 +275,22 @@ const ProjectDetailPage = () => {
       }
       clearProjectListSession();
       window.dispatchEvent(new CustomEvent("openresearch:project-updated"));
-      showToast(data.message || "Đã chuyển dự án vào kho lưu trữ.", "info");
+      showToast(data.message || "Đã đóng & ẩn dự án.", "info");
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : "Lỗi khi lưu trữ dự án.",
+        err instanceof Error ? err.message : "Lỗi khi đóng & ẩn dự án.",
         "error",
       );
     }
-  }, [project, showToast]);
+  }, [project, isPrimaryOwner, showToast]);
 
   // --------------------------------------------------------------------------
   // [CƠ CHẾ]: Chuyển nhanh trạng thái Tạm dừng (ON_HOLD) / Kích hoạt lại (ACTIVE)
-  // - Cách hoạt động : Chỉ Chủ nhiệm đề tài thực hiện; gọi PUT /api/projects/:id cập nhật status
+  // - Cách hoạt động : Chỉ Chủ nhiệm chính thực hiện; gọi PUT /api/projects/:id cập nhật status
   // - Lưu ý          : Khi dự án sang ON_HOLD sẽ khóa toàn bộ thao tác Kanban sang Chỉ xem
   // --------------------------------------------------------------------------
   const handleToggleHoldProject = useCallback(async () => {
-    if (!project || !project.isOwner) return;
+    if (!project || !isPrimaryOwner) return;
     if (project.status !== "ACTIVE" && project.status !== "ON_HOLD") return;
 
     const nextStatus = project.status === "ACTIVE" ? "ON_HOLD" : "ACTIVE";
@@ -302,7 +328,7 @@ const ProjectDetailPage = () => {
         "error",
       );
     }
-  }, [project, showToast]);
+  }, [project, isPrimaryOwner, showToast]);
 
   const handleMemberCountChanged = useCallback((newCount) => {
     setProject((prev) => {
@@ -540,6 +566,15 @@ const ProjectDetailPage = () => {
         <div className="project-hero-content">
           <div className="project-hero-meta">
             <span className="project-hero-code">{project.code}</span>
+            <span
+              className={`project-hero-role-pill ${isPrimaryOwner ? "is-primary" : project.isOwner ? "is-co-owner" : "is-member"}`}
+            >
+              {isPrimaryOwner
+                ? "Chủ nhiệm chính"
+                : project.isOwner
+                  ? "Đồng chủ nhiệm"
+                  : "Thành viên"}
+            </span>
             <Badge
               variant={
                 project.status === "COMPLETED"
@@ -674,7 +709,7 @@ const ProjectDetailPage = () => {
                   </span>
                   <span>Chỉnh sửa</span>
                 </button>
-                {(project.status === "ACTIVE" || project.status === "ON_HOLD") && (
+                {isPrimaryOwner && (project.status === "ACTIVE" || project.status === "ON_HOLD") && (
                   <button
                     type="button"
                     onClick={handleToggleHoldProject}
@@ -698,20 +733,20 @@ const ProjectDetailPage = () => {
                     </span>
                   </button>
                 )}
-                {project.status !== "ARCHIVED" && (
+                {isPrimaryOwner && project.status !== "ARCHIVED" && (
                   <button
                     type="button"
                     onClick={handleArchiveProject}
                     className="project-btn-secondary"
-                    title="Lưu trữ mềm (chuyển dự án vào kho lưu trữ)"
+                    title="Xóa mềm: đóng & ẩn dự án khỏi danh sách chính (vẫn có thể khôi phục tại tab Đã ẩn)"
                   >
                     <span
                       className="material-symbols-outlined"
                       style={{ fontSize: "16px" }}
                     >
-                      archive
+                      visibility_off
                     </span>
-                    <span>Lưu trữ</span>
+                    <span>Đóng &amp; Ẩn</span>
                   </button>
                 )}
               </>
@@ -903,7 +938,9 @@ const ProjectDetailPage = () => {
                       <span
                         className={`project-rag-badge ${
                           paper.processingStatus === "COMPLETED"
-                            ? "ready"
+                            ? paper.hasFullText
+                              ? "ready"
+                              : "abstract-only"
                             : paper.processingStatus === "FAILED"
                               ? "failed"
                               : "pending"
@@ -911,12 +948,16 @@ const ProjectDetailPage = () => {
                         title={
                           paper.processingError ||
                           (paper.processingStatus === "COMPLETED"
-                            ? "Tài liệu đã được nạp vào Vector DB Qdrant"
+                            ? paper.hasFullText
+                              ? "Đã bóc tách toàn văn PDF và nạp vào Vector DB Qdrant"
+                              : "Đã nạp Tóm tắt (Abstract) vào Vector DB Qdrant"
                             : "Bấm 'Đồng bộ AI / RAG' để nạp vào bộ nhớ AI")
                         }
                       >
                         {paper.processingStatus === "COMPLETED"
-                          ? "RAG: Sẵn sàng"
+                          ? paper.hasFullText
+                            ? "RAG: Toàn văn PDF"
+                            : "RAG: Chỉ Abstract"
                           : paper.processingStatus === "PROCESSING"
                             ? "Đang nạp RAG"
                             : paper.processingStatus === "FAILED"
@@ -1023,6 +1064,34 @@ const ProjectDetailPage = () => {
                     >
                       Xem chi tiết
                     </button>
+                    {(paper.processingStatus !== "COMPLETED" ||
+                      (hasValidPdfUrl(paper.pdfUrl) && !paper.hasFullText)) &&
+                      Boolean(paper.researchDocumentId) && (
+                        <button
+                          type="button"
+                          disabled={syncingRag || syncingDocId !== null}
+                          onClick={() =>
+                            handleSyncSingleDocRag(paper.researchDocumentId)
+                          }
+                          className="project-btn-secondary"
+                          style={{ padding: "0.375rem" }}
+                          title={
+                            paper.processingStatus === "COMPLETED" &&
+                            !paper.hasFullText
+                              ? "Thử bóc tách lại toàn văn PDF cho AI RAG"
+                              : "Nạp tài liệu này vào bộ nhớ AI / RAG"
+                          }
+                        >
+                          <span
+                            className="material-symbols-outlined"
+                            style={{ fontSize: "16px", color: "#5138d6" }}
+                          >
+                            {syncingDocId === paper.researchDocumentId
+                              ? "hourglass_top"
+                              : "sync"}
+                          </span>
+                        </button>
+                      )}
                     {hasValidPdfUrl(paper.pdfUrl) && (
                       <a
                         href={paper.pdfUrl}
@@ -1131,7 +1200,7 @@ const ProjectDetailPage = () => {
                     checked={showArchivedPapers}
                     onChange={(e) => setShowArchivedPapers(e.target.checked)}
                   />
-                  <span>Hiện bản thảo đã lưu trữ</span>
+                  <span>Hiện bản thảo đã ẩn</span>
                 </label>
               </div>
               {project.status === "ACTIVE" ? (
@@ -1218,7 +1287,7 @@ const ProjectDetailPage = () => {
                                 onClick={async () => {
                                   if (
                                     !window.confirm(
-                                      `Chuyển bản thảo "${ms.title}" vào kho lưu trữ?`,
+                                      `Đóng & ẩn bản thảo "${ms.title}"? (Bạn có thể tích "Hiện bản thảo đã ẩn" để khôi phục bất cứ lúc nào.)`,
                                     )
                                   ) {
                                     return;
@@ -1227,14 +1296,14 @@ const ProjectDetailPage = () => {
                                     await archivePaper(project.id, ms.id);
                                     loadProjectManuscripts();
                                   } catch (err) {
-                                    showToast(err.message || "Lỗi khi lưu trữ bản thảo", "error");
+                                    showToast(err.message || "Lỗi khi đóng & ẩn bản thảo", "error");
                                   }
                                 }}
                                 className="project-btn-secondary"
                                 style={{ padding: "0.25rem 0.5rem", color: "#dc2626", borderColor: "#fecaca" }}
-                                title="Lưu trữ bản thảo"
+                                title="Đóng & ẩn bản thảo (xóa mềm)"
                               >
-                                Lưu trữ
+                                Đóng &amp; Ẩn
                               </button>
                             )}
                           {project.status === "ACTIVE" &&

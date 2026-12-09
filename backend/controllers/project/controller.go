@@ -218,7 +218,9 @@ func (ctrl *Controller) UpdateProject(c *gin.Context) {
 			})
 			return
 		}
-		if errors.Is(err, projectservice.ErrOwnerOnly) || errors.Is(err, projectservice.ErrUnauthorized) {
+		if errors.Is(err, projectservice.ErrOwnerOnly) ||
+			errors.Is(err, projectservice.ErrPrimaryOwnerOnly) ||
+			errors.Is(err, projectservice.ErrUnauthorized) {
 			c.JSON(http.StatusForbidden, gin.H{
 				"message": err.Error(),
 			})
@@ -264,21 +266,23 @@ func (ctrl *Controller) DeleteProject(c *gin.Context) {
 			})
 			return
 		}
-		if errors.Is(err, projectservice.ErrOwnerOnly) || errors.Is(err, projectservice.ErrUnauthorized) {
+		if errors.Is(err, projectservice.ErrOwnerOnly) ||
+			errors.Is(err, projectservice.ErrPrimaryOwnerOnly) ||
+			errors.Is(err, projectservice.ErrUnauthorized) {
 			c.JSON(http.StatusForbidden, gin.H{
 				"message": err.Error(),
 			})
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"message": "Không thể lưu trữ dự án",
+			"message": "Không thể đóng & ẩn dự án",
 			"error":   err.Error(),
 		})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"message": "Đã chuyển dự án vào kho lưu trữ thành công",
+		"message": "Đã đóng & ẩn dự án (có thể mở lại bất cứ lúc nào trong tab Đã ẩn)",
 		"project": res,
 	})
 }
@@ -440,11 +444,14 @@ func (ctrl *Controller) RemoveProjectMember(c *gin.Context) {
 		}
 		if errors.Is(err, projectservice.ErrCannotRemoveOwner) {
 			c.JSON(http.StatusBadRequest, gin.H{
-				"message": "Không thể xóa chủ nhiệm đề tài khỏi dự án",
+				"message": err.Error(),
 			})
 			return
 		}
-		if errors.Is(err, projectservice.ErrOwnerOnly) || errors.Is(err, projectservice.ErrUnauthorized) {
+		if errors.Is(err, projectservice.ErrOwnerOnly) ||
+			errors.Is(err, projectservice.ErrPrimaryOwnerOnly) ||
+			errors.Is(err, projectservice.ErrCannotRemoveCoOwner) ||
+			errors.Is(err, projectservice.ErrUnauthorized) {
 			c.JSON(http.StatusForbidden, gin.H{
 				"message": err.Error(),
 			})
@@ -459,6 +466,82 @@ func (ctrl *Controller) RemoveProjectMember(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": "Đã cập nhật thành viên dự án thành công",
+	})
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Xử lý HTTP PATCH /api/projects/:id/members/:userId/role bổ nhiệm/miễn nhiệm Đồng chủ nhiệm
+// - Cách hoạt động : Chỉ Chủ nhiệm chính được phép gọi khi dự án ACTIVE; validate userId và role
+// - Lưu ý          : Trả 403 nếu Đồng chủ nhiệm hoặc Thành viên gọi, 400 nếu hạ quyền Chủ nhiệm chính
+// --------------------------------------------------------------------------
+func (ctrl *Controller) UpdateProjectMemberRole(c *gin.Context) {
+	userID, ok := getUserID(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"message": "Không tìm thấy thông tin xác thực",
+		})
+		return
+	}
+
+	projectID, err := parseProjectID(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"message": "Mã ID dự án không hợp lệ",
+		})
+		return
+	}
+
+	targetUserIDVal, err := strconv.ParseUint(c.Param("userId"), 10, 32)
+	if err != nil || targetUserIDVal == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"message": "Mã thành viên không hợp lệ",
+		})
+		return
+	}
+
+	var req projectmodel.UpdateMemberRoleRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"message": "Dữ liệu phân quyền thành viên không hợp lệ",
+			"error":   err.Error(),
+		})
+		return
+	}
+
+	member, err := ctrl.service.UpdateProjectMemberRole(c.Request.Context(), userID, projectID, uint(targetUserIDVal), req)
+	if err != nil {
+		if errors.Is(err, projectservice.ErrNotFound) || errors.Is(err, projectservice.ErrMemberNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{"message": err.Error()})
+			return
+		}
+		if errors.Is(err, projectservice.ErrOwnerOnly) ||
+			errors.Is(err, projectservice.ErrPrimaryOwnerOnly) ||
+			errors.Is(err, projectservice.ErrUnauthorized) ||
+			errors.Is(err, projectservice.ErrCannotAddAdmin) {
+			c.JSON(http.StatusForbidden, gin.H{"message": err.Error()})
+			return
+		}
+		if errors.Is(err, projectservice.ErrInvalidMemberRole) ||
+			errors.Is(err, projectservice.ErrCannotDemotePrimaryOwner) ||
+			errors.Is(err, projectservice.ErrProjectNotActiveForRole) ||
+			errors.Is(err, projectservice.ErrTargetUserInactive) {
+			c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"message": "Không thể cập nhật vai trò thành viên",
+			"error":   err.Error(),
+		})
+		return
+	}
+
+	actionMsg := "Đã cập nhật thành viên về vai trò Thành viên thường"
+	if strings.EqualFold(member.MemberRole, projectmodel.MemberRoleOwner) {
+		actionMsg = "Đã bổ nhiệm thành viên làm Đồng chủ nhiệm đề tài"
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"message": actionMsg,
+		"member":  member,
 	})
 }
 

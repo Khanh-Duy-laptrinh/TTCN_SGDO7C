@@ -10,10 +10,22 @@ import (
 	"time"
 )
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Cấu trúc node & mark TipTap dùng cho bộ trích xuất nội dung AI Review
+// - Cách hoạt động : Ánh xạ đủ marks (chỉ số trên/dưới), attrs (công thức, hình ảnh, trích dẫn)
+//                    và cấu trúc bảng để AI đánh giá toàn diện bản thảo khoa học
+// - Lưu ý          : Không thay đổi JSON gốc lưu trong MySQL
+// --------------------------------------------------------------------------
+type parsedTipTapMark struct {
+	Type  string                 `json:"type"`
+	Attrs map[string]interface{} `json:"attrs,omitempty"`
+}
+
 type parsedTipTapNode struct {
 	Type    string                 `json:"type"`
 	Text    string                 `json:"text,omitempty"`
 	Attrs   map[string]interface{} `json:"attrs,omitempty"`
+	Marks   []parsedTipTapMark     `json:"marks,omitempty"`
 	Content []parsedTipTapNode       `json:"content,omitempty"`
 }
 
@@ -165,7 +177,63 @@ func formatRAGHitsBlock(hits []airepo.QdrantSearchHit) string {
 	return sb.String()
 }
 
-// extractTipTapPlainForReview bóc tách cấu trúc Heading, đoạn văn và dấu vết trích dẫn [CITE TL#id] để AI đánh giá chuẩn khoa học
+// formatFormulaMarker định dạng node công thức toán học thành chuỗi dễ đọc cho LLM
+func formatFormulaMarker(attrs map[string]interface{}) string {
+	if attrs == nil {
+		return " [CÔNG THỨC] "
+	}
+	expr, _ := attrs["expression"].(string)
+	label, _ := attrs["label"].(string)
+	expr = strings.TrimSpace(expr)
+	label = strings.TrimSpace(label)
+	if expr == "" {
+		return " [CÔNG THỨC] "
+	}
+	if label != "" {
+		// Giữ nguyên dạng "(1)" nếu người dùng đã nhập sẵn ngoặc tròn
+		if !strings.HasPrefix(label, "(") {
+			label = "(" + label + ")"
+		}
+		return fmt.Sprintf(" [CÔNG THỨC %s: %s] ", label, expr)
+	}
+	return fmt.Sprintf(" [CÔNG THỨC: %s] ", expr)
+}
+
+// formatImageMarker định dạng node hình ảnh minh họa thành thẻ mô tả cho LLM
+func formatImageMarker(attrs map[string]interface{}) string {
+	if attrs == nil {
+		return "[HÌNH MINH HỌA]"
+	}
+	alt, _ := attrs["alt"].(string)
+	src, _ := attrs["src"].(string)
+	desc := strings.TrimSpace(alt)
+	if desc == "" {
+		desc = strings.TrimSpace(src)
+	}
+	if desc == "" {
+		return "[HÌNH MINH HỌA]"
+	}
+	return fmt.Sprintf("[HÌNH MINH HỌA: %s]", desc)
+}
+
+// formatMarkedText bọc text theo chỉ số trên/dưới (superscript/subscript) nếu có mark tương ứng
+func formatMarkedText(text string, marks []parsedTipTapMark) string {
+	if text == "" || len(marks) == 0 {
+		return text
+	}
+	out := text
+	for _, m := range marks {
+		switch m.Type {
+		case "superscript":
+			out = fmt.Sprintf("^{%s}", out)
+		case "subscript":
+			out = fmt.Sprintf("_{%s}", out)
+		}
+	}
+	return out
+}
+
+// extractTipTapPlainForReview bóc tách Heading, đoạn văn, công thức, hình ảnh, bảng và trích dẫn [CITE TL#id] để AI đánh giá chuẩn khoa học
 func extractTipTapPlainForReview(rawJSON string) (layout string, style string, abstract string, keywords string, wordCount int, headings []string, bodyText string) {
 	layout = "single-column"
 	style = "IEEE"
@@ -194,12 +262,29 @@ func extractTipTapPlainForReview(rawJSON string) (layout string, style string, a
 	walk = func(n parsedTipTapNode) {
 		switch n.Type {
 		case "text":
-			sb.WriteString(n.Text)
+			sb.WriteString(formatMarkedText(n.Text, n.Marks))
 			return
 		case "citation":
 			if n.Attrs != nil {
 				sb.WriteString(fmt.Sprintf(" [CITE TL#%v] ", n.Attrs["docId"]))
 			}
+			return
+		case "formula":
+			sb.WriteString(formatFormulaMarker(n.Attrs))
+			return
+		case "image":
+			sb.WriteString("\n" + formatImageMarker(n.Attrs) + "\n")
+			return
+		case "tableRow":
+			// Gom nội dung từng ô trong một hàng bảng và nối bằng dấu phân cách cột chuẩn Markdown
+			cells := make([]string, 0, len(n.Content))
+			for _, cell := range n.Content {
+				var cellBuf strings.Builder
+				collectNodeString(cell, &cellBuf)
+				cleanCell := strings.Join(strings.Fields(strings.TrimSpace(cellBuf.String())), " ")
+				cells = append(cells, cleanCell)
+			}
+			sb.WriteString("\n| " + strings.Join(cells, " | ") + " |")
 			return
 		case "heading":
 			level := 2
@@ -217,7 +302,7 @@ func extractTipTapPlainForReview(rawJSON string) (layout string, style string, a
 				headings = append(headings, fmt.Sprintf("H%d: %s", level, cleanH))
 			}
 			sb.WriteString("\n\n" + strings.Repeat("#", level) + " ")
-		case "paragraph", "bulletList", "orderedList", "listItem", "blockquote":
+		case "paragraph", "bulletList", "orderedList", "listItem", "blockquote", "table":
 			sb.WriteString("\n")
 		}
 		for _, child := range n.Content {
@@ -235,15 +320,26 @@ func extractTipTapPlainForReview(rawJSON string) (layout string, style string, a
 }
 
 func collectNodeString(n parsedTipTapNode, sb *strings.Builder) {
-	if n.Type == "text" {
-		sb.WriteString(n.Text)
+	switch n.Type {
+	case "text":
+		sb.WriteString(formatMarkedText(n.Text, n.Marks))
+		return
+	case "citation":
+		if n.Attrs != nil {
+			sb.WriteString(fmt.Sprintf(" [TL#%v]", n.Attrs["docId"]))
+		}
+		return
+	case "formula":
+		sb.WriteString(formatFormulaMarker(n.Attrs))
+		return
+	case "image":
+		sb.WriteString(" " + formatImageMarker(n.Attrs) + " ")
 		return
 	}
-	if n.Type == "citation" && n.Attrs != nil {
-		sb.WriteString(fmt.Sprintf(" [TL#%v]", n.Attrs["docId"]))
-		return
-	}
-	for _, c := range n.Content {
+	for idx, c := range n.Content {
+		if idx > 0 && c.Type == "paragraph" {
+			sb.WriteString(" ")
+		}
 		collectNodeString(c, sb)
 	}
 }

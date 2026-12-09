@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode"
 
+	"openresearch-backend/configs"
 	adminmodel "openresearch-backend/models/admin"
 	categorymodel "openresearch-backend/models/category"
 	papermodel "openresearch-backend/models/paper"
@@ -31,7 +32,7 @@ type Service interface {
 	GetOverview(ctx context.Context) (*adminmodel.AdminOverviewResponse, *ServiceError)
 	ListUsers(ctx context.Context, search string, status string, roleName string, page int, limit int) (*adminmodel.AdminUserListResponse, *ServiceError)
 	UpdateUserStatus(ctx context.Context, currentAdminID uint, targetUserID uint, req adminmodel.UpdateUserStatusRequest) *ServiceError
-	ResetUserPassword(ctx context.Context, currentAdminID uint, targetUserID uint, req adminmodel.ResetUserPasswordRequest) *ServiceError
+	ResetUserPassword(ctx context.Context, currentAdminID uint, targetUserID uint, req adminmodel.ResetUserPasswordRequest) (*adminmodel.ResetUserPasswordResponse, *ServiceError)
 
 	ListTemplates(ctx context.Context) ([]adminmodel.AdminTemplateItem, *ServiceError)
 	CreateTemplate(ctx context.Context, adminID uint, req adminmodel.UpsertTemplateRequest) (*adminmodel.AdminTemplateItem, *ServiceError)
@@ -85,10 +86,11 @@ func (s *service) ListUsers(ctx context.Context, search string, status string, r
 		return nil, &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể tải danh sách tài khoản", Err: err}
 	}
 	return &adminmodel.AdminUserListResponse{
-		Users: items,
-		Total: total,
-		Page:  page,
-		Limit: limit,
+		Users:          items,
+		Total:          total,
+		Page:           page,
+		Limit:          limit,
+		SMTPConfigured: configs.LoadMailerConfig().IsConfigured(),
 	}, nil
 }
 
@@ -131,32 +133,87 @@ func (s *service) UpdateUserStatus(ctx context.Context, currentAdminID uint, tar
 	return nil
 }
 
-// ResetUserPassword cho phép Admin cấp lại mật khẩu cho người dùng (trừ tài khoản Admin khác)
-func (s *service) ResetUserPassword(ctx context.Context, currentAdminID uint, targetUserID uint, req adminmodel.ResetUserPasswordRequest) *ServiceError {
-	_, targetRoleName, err := s.repo.FindUserWithRole(ctx, targetUserID)
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Admin cấp lại mật khẩu tạm thời + Bật bắt buộc đổi MK + Gửi Email tự động
+// - Cách hoạt động :
+//   1. Hỗ trợ tự sinh mật khẩu tạm ngẫu nhiên mạnh hoặc dùng mật khẩu Admin nhập.
+//   2. Lưu password_hash kèm must_change_password = 1 (xóa OTP cũ nếu có).
+//   3. Tự động gửi Email đính kèm mật khẩu tạm qua SMTP; chỉ trả mật khẩu tạm về
+//      màn hình Admin làm phương án dự phòng nếu SMTP chưa bật hoặc gửi mail lỗi.
+// - Lưu ý          : Chặn đặt lại mật khẩu của Admin khác (trừ chính mình nếu cần)
+// --------------------------------------------------------------------------
+func (s *service) ResetUserPassword(ctx context.Context, currentAdminID uint, targetUserID uint, req adminmodel.ResetUserPasswordRequest) (*adminmodel.ResetUserPasswordResponse, *ServiceError) {
+	targetUser, targetRoleName, err := s.repo.FindUserWithRole(ctx, targetUserID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return &ServiceError{StatusCode: http.StatusNotFound, Message: "Không tìm thấy tài khoản yêu cầu"}
+			return nil, &ServiceError{StatusCode: http.StatusNotFound, Message: "Không tìm thấy tài khoản yêu cầu"}
 		}
-		return &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Lỗi hệ thống", Err: err}
+		return nil, &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Lỗi hệ thống", Err: err}
 	}
 
 	if strings.EqualFold(targetRoleName, "Admin") && targetUserID != currentAdminID {
-		return &ServiceError{
+		return nil, &ServiceError{
 			StatusCode: http.StatusForbidden,
 			Message:    "Không thể đặt lại mật khẩu của Quản trị viên khác; vui lòng tự đổi tại Hồ sơ cá nhân",
 		}
 	}
 
-	hashed, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
-	if err != nil {
-		return &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể mã hóa mật khẩu mới", Err: err}
+	effectivePwd := strings.TrimSpace(req.NewPassword)
+	if req.AutoGenerate || effectivePwd == "" {
+		generated, genErr := configs.GenerateTemporaryPassword(10)
+		if genErr != nil {
+			return nil, &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể sinh mật khẩu tạm thời ngẫu nhiên", Err: genErr}
+		}
+		effectivePwd = generated
+	} else if len(effectivePwd) < 8 || len(effectivePwd) > 128 {
+		return nil, &ServiceError{StatusCode: http.StatusBadRequest, Message: "Mật khẩu cấp lại phải có từ 8 đến 128 ký tự"}
 	}
 
-	if err := s.repo.UpdateUserFields(ctx, targetUserID, map[string]interface{}{"password_hash": string(hashed)}); err != nil {
-		return &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể đặt lại mật khẩu tài khoản", Err: err}
+	hashed, err := bcrypt.GenerateFromPassword([]byte(effectivePwd), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể mã hóa mật khẩu mới", Err: err}
 	}
-	return nil
+
+	updates := map[string]interface{}{
+		"password_hash":        string(hashed),
+		"must_change_password": true,
+		"reset_otp_hash":       nil,
+		"reset_otp_expires_at": nil,
+	}
+	if err := s.repo.UpdateUserFields(ctx, targetUserID, updates); err != nil {
+		return nil, &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể đặt lại mật khẩu tài khoản", Err: err}
+	}
+
+	shouldSendEmail := req.SendEmail == nil || *req.SendEmail
+	smtpReady := configs.LoadMailerConfig().IsConfigured()
+
+	resp := &adminmodel.ResetUserPasswordResponse{
+		Email:              targetUser.Email,
+		UserName:           targetUser.User_name,
+		SMTPConfigured:     smtpReady,
+		MustChangePassword: true,
+	}
+
+	if shouldSendEmail && smtpReady {
+		if mailErr := configs.SendTemporaryPasswordEmail(ctx, targetUser.Email, targetUser.User_name, effectivePwd, true); mailErr == nil {
+			resp.EmailSent = true
+			resp.Message = fmt.Sprintf("Đã cấp lại mật khẩu tạm thời và tự động gửi email thông báo tới %s!", targetUser.Email)
+			return resp, nil
+		} else {
+			resp.EmailError = mailErr.Error()
+			resp.TemporaryPassword = effectivePwd
+			resp.Message = "Đã cập nhật mật khẩu tạm trong hệ thống, nhưng chưa gửi được Email tự động — vui lòng sao chép phiếu bàn giao dự phòng bên dưới."
+			return resp, nil
+		}
+	}
+
+	resp.TemporaryPassword = effectivePwd
+	if !smtpReady {
+		resp.Message = "Đã cấp lại mật khẩu tạm thời (hệ thống chưa bật SMTP để gửi mail tự động — vui lòng dùng phiếu bàn giao bên dưới)."
+	} else {
+		resp.Message = "Đã cấp lại mật khẩu tạm thời thành công."
+	}
+	return resp, nil
 }
 
 // buildSlug tạo định danh ASCII gọn sạch cho key và section id của mẫu bài báo

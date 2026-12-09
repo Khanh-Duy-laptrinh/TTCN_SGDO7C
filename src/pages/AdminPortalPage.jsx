@@ -278,11 +278,15 @@ const AdminUsersPanel = () => {
   const [busyUserId, setBusyUserId] = useState(null);
 
   // State modal cấp lại mật khẩu
+  const [smtpConfigured, setSmtpConfigured] = useState(false);
   const [resetTarget, setResetTarget] = useState(null);
+  const [autoGenPwd, setAutoGenPwd] = useState(true);
   const [resetPwd, setResetPwd] = useState("");
+  const [sendEmailOpt, setSendEmailOpt] = useState(true);
   const [showResetPwd, setShowResetPwd] = useState(false);
   const [resetError, setResetError] = useState("");
   const [resetting, setResetting] = useState(false);
+  const [resetResult, setResetResult] = useState(null);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -306,6 +310,7 @@ const AdminUsersPanel = () => {
       }
       setUsers(Array.isArray(data.users) ? data.users : []);
       setTotal(Number(data.total) || 0);
+      setSmtpConfigured(Boolean(data.smtp_configured));
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Lỗi tải danh sách tài khoản",
@@ -368,15 +373,18 @@ const AdminUsersPanel = () => {
 
   const openResetModal = (targetUser) => {
     setResetTarget(targetUser);
+    setAutoGenPwd(true);
     setResetPwd("");
+    setSendEmailOpt(true);
     setShowResetPwd(false);
     setResetError("");
+    setResetResult(null);
   };
 
   const handleConfirmResetPassword = async (e) => {
     e.preventDefault();
     setResetError("");
-    if (resetPwd.length < 8) {
+    if (!autoGenPwd && resetPwd.length < 8) {
       setResetError("Mật khẩu cấp lại phải có tối thiểu 8 ký tự.");
       return;
     }
@@ -389,19 +397,23 @@ const AdminUsersPanel = () => {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "include",
-          body: JSON.stringify({ new_password: resetPwd }),
+          body: JSON.stringify({
+            auto_generate: autoGenPwd,
+            new_password: autoGenPwd ? "" : resetPwd,
+            send_email: sendEmailOpt,
+          }),
         },
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.message || "Không thể cấp lại mật khẩu");
       }
+      setResetResult(data);
       showToast(
-        data.message || `Đã cấp lại mật khẩu cho ${resetTarget.email}.`,
-        "success",
+        data.message || `Đã cấp lại mật khẩu tạm thời cho ${resetTarget.email}.`,
+        data.email_sent ? "success" : "info",
       );
-      setResetTarget(null);
-      setResetPwd("");
+      loadUsers();
     } catch (err) {
       setResetError(
         err instanceof Error ? err.message : "Lỗi cấp lại mật khẩu",
@@ -409,6 +421,13 @@ const AdminUsersPanel = () => {
     } finally {
       setResetting(false);
     }
+  };
+
+  const handleCopyHandoverMessage = () => {
+    if (!resetResult?.temporary_password) return;
+    const msg = `Xin chào ${resetResult.user_name || "bạn"},\nTài khoản OpenResearch (${resetResult.email}) của bạn vừa được cấp lại mật khẩu tạm thời: ${resetResult.temporary_password}\nVui lòng đăng nhập và đặt lại mật khẩu cá nhân mới ngay ở lần đăng nhập đầu tiên.`;
+    navigator.clipboard.writeText(msg);
+    showToast("Đã sao chép trọn bộ tin nhắn bàn giao!", "success");
   };
 
   const totalPages = Math.max(1, Math.ceil(total / limit));
@@ -419,8 +438,23 @@ const AdminUsersPanel = () => {
         <div>
           <h1 className="admin-page-title">Quản lý Tài khoản</h1>
           <p className="admin-page-subtitle">
-            Kiểm soát trạng thái truy cập và hỗ trợ cấp lại mật khẩu cho sinh viên, giảng viên.
+            Kiểm soát trạng thái truy cập và cấp lại mật khẩu tạm thời (tự động gửi Email + ép đổi mật khẩu khi đăng nhập).
           </p>
+        </div>
+        <div
+          className={`admin-smtp-pill ${smtpConfigured ? "is-ready" : "is-warn"}`}
+          title={
+            smtpConfigured
+              ? "Đã cấu hình SMTP trong backend/.env — có thể gửi mật khẩu tạm qua Email tự động"
+              : "Chưa cấu hình SMTP_HOST/SMTP_USER/SMTP_PASS trong backend/.env — dùng phiếu bàn giao dự phòng"
+          }
+        >
+          <span className="material-symbols-outlined" style={{ fontSize: "16px" }}>
+            {smtpConfigured ? "mark_email_read" : "mail_off"}
+          </span>
+          <span>
+            {smtpConfigured ? "SMTP Email: Đã bật" : "SMTP Email: Chưa cấu hình"}
+          </span>
         </div>
       </div>
 
@@ -544,9 +578,19 @@ const AdminUsersPanel = () => {
                         </span>
                       </td>
                       <td>
-                        <span className={`admin-status-badge ${statusMeta.className}`}>
-                          {statusMeta.label}
-                        </span>
+                        <div className="admin-status-stack">
+                          <span className={`admin-status-badge ${statusMeta.className}`}>
+                            {statusMeta.label}
+                          </span>
+                          {u.must_change_password && (
+                            <span
+                              className="admin-must-change-pill"
+                              title="Tài khoản đang dùng mật khẩu tạm, sẽ phải đổi mật khẩu ngay khi đăng nhập"
+                            >
+                              Chờ đổi MK
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="admin-muted-cell">{u.created_at || "—"}</td>
                       <td className="align-right">
@@ -652,60 +696,186 @@ const AdminUsersPanel = () => {
               </button>
             </div>
 
-            <form onSubmit={handleConfirmResetPassword} className="modal-form">
-              {resetError && <div className="modal-error">{resetError}</div>}
-              <div>
-                <div className="admin-modal-label-row">
-                  <label className="modal-label">Mật khẩu mới (tối thiểu 8 ký tự)</label>
-                  <button
-                    type="button"
-                    onClick={() => setResetPwd(generateStrongPassword())}
-                    className="admin-inline-link"
-                  >
-                    Sinh MK ngẫu nhiên
-                  </button>
+            <div className="modal-body">
+              {resetResult ? (
+                <div className="modal-form">
+                  {resetResult.email_sent ? (
+                    <div className="admin-reset-success-box">
+                      <div className="admin-reset-box-head">
+                        <span className="material-symbols-outlined">mark_email_read</span>
+                        <strong>Đã tự động gửi Email thông báo thành công!</strong>
+                      </div>
+                      <p>
+                        Hệ thống đã tạo mật khẩu tạm thời mới, bật yêu cầu{" "}
+                        <strong>Bắt buộc đổi mật khẩu ở lần đăng nhập kế tiếp</strong>{" "}
+                        và gửi email tự động tới{" "}
+                        <strong>{resetResult.email}</strong>.
+                      </p>
+                      <p className="admin-reset-subnote">
+                        Quản trị viên không cần sao chép hay gửi tay — người dùng chỉ cần mở hộp thư để nhận mật khẩu tạm.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="admin-reset-fallback-wrap">
+                      <div className="admin-reset-warn-box">
+                        <span className="material-symbols-outlined">warning</span>
+                        <div>
+                          <strong>Chưa thể gửi Email tự động</strong>
+                          <div className="admin-reset-warn-reason">
+                            {resetResult.email_error ||
+                              "Máy chủ chưa cấu hình biến SMTP_HOST / SMTP_USER / SMTP_PASS trong backend/.env."}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="admin-handover-card">
+                        <div className="admin-handover-label">
+                          Phiếu bàn giao dự phòng (Chỉ hiển thị 1 lần)
+                        </div>
+                        <div className="admin-handover-row">
+                          <span>Tài khoản:</span>
+                          <strong>{resetResult.email}</strong>
+                        </div>
+                        <div className="admin-handover-row">
+                          <span>Mật khẩu tạm thời:</span>
+                          <code className="admin-handover-pwd">
+                            {resetResult.temporary_password}
+                          </code>
+                        </div>
+                        <div className="admin-handover-actions">
+                          <button
+                            type="button"
+                            onClick={handleCopyHandoverMessage}
+                            className="admin-btn-secondary"
+                          >
+                            <span className="material-symbols-outlined">content_copy</span>
+                            <span>Sao chép tin nhắn bàn giao</span>
+                          </button>
+                          <a
+                            href={`mailto:${encodeURIComponent(resetResult.email)}?subject=${encodeURIComponent("[OpenResearch] Cấp lại mật khẩu tạm thời")}&body=${encodeURIComponent(`Xin chào ${resetResult.user_name || "bạn"},\nTài khoản OpenResearch (${resetResult.email}) của bạn vừa được cấp lại mật khẩu tạm thời: ${resetResult.temporary_password}\nVui lòng đăng nhập và đặt lại mật khẩu cá nhân mới ngay ở lần đăng nhập đầu tiên.`)}`}
+                            className="admin-btn-secondary"
+                            style={{ textDecoration: "none" }}
+                          >
+                            <span className="material-symbols-outlined">mail</span>
+                            <span>Mở ứng dụng Email</span>
+                          </a>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="modal-footer">
+                    <button
+                      type="button"
+                      onClick={() => setResetTarget(null)}
+                      className="modal-btn modal-btn-primary"
+                    >
+                      Hoàn tất
+                    </button>
+                  </div>
                 </div>
-                <div className="admin-pwd-input-wrap">
-                  <input
-                    type={showResetPwd ? "text" : "password"}
-                    value={resetPwd}
-                    onChange={(e) => setResetPwd(e.target.value)}
-                    placeholder="Nhập hoặc sinh mật khẩu tạm thời..."
-                    className="modal-input"
-                    required
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowResetPwd((v) => !v)}
-                    className="admin-pwd-eye"
-                    aria-label="Hiện/ẩn mật khẩu"
-                  >
-                    <span className="material-symbols-outlined">
-                      {showResetPwd ? "visibility_off" : "visibility"}
-                    </span>
-                  </button>
-                </div>
-                <p className="admin-helper-note">
-                  Hãy sao chép và gửi mật khẩu tạm thời này cho người dùng qua kênh nội bộ, đồng thời nhắc họ đổi lại mật khẩu sau khi đăng nhập.
-                </p>
-              </div>
-              <div className="modal-footer-end">
-                <button
-                  type="button"
-                  onClick={() => setResetTarget(null)}
-                  className="modal-button-secondary"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  disabled={resetting}
-                  className="modal-button-primary"
-                >
-                  {resetting ? "Đang cập nhật..." : "Xác nhận cấp lại"}
-                </button>
-              </div>
-            </form>
+              ) : (
+                <form onSubmit={handleConfirmResetPassword} className="modal-form">
+                  {resetError && <div className="modal-error">{resetError}</div>}
+
+                  <label className="admin-check-card">
+                    <input
+                      type="checkbox"
+                      checked={autoGenPwd}
+                      onChange={(e) => {
+                        setAutoGenPwd(e.target.checked);
+                        if (resetError) setResetError("");
+                      }}
+                    />
+                    <div>
+                      <div className="admin-check-title">
+                        Hệ thống tự sinh mật khẩu tạm ngẫu nhiên an toàn (Khuyến nghị)
+                      </div>
+                      <div className="admin-check-desc">
+                        Tự tạo chuỗi mạnh gồm chữ hoa, thường, số, ký tự đặc biệt và ép người dùng tự đổi khi đăng nhập.
+                      </div>
+                    </div>
+                  </label>
+
+                  {!autoGenPwd && (
+                    <div>
+                      <div className="admin-modal-label-row">
+                        <label className="modal-field-label" style={{ marginBottom: 0 }}>
+                          Mật khẩu tạm thời tùy chỉnh (tối thiểu 8 ký tự)
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setResetPwd(generateStrongPassword())}
+                          className="admin-inline-link"
+                        >
+                          Sinh mẫu
+                        </button>
+                      </div>
+                      <div className="admin-pwd-input-wrap">
+                        <input
+                          type={showResetPwd ? "text" : "password"}
+                          value={resetPwd}
+                          onChange={(e) => setResetPwd(e.target.value)}
+                          placeholder="Nhập mật khẩu tạm thời..."
+                          className="modal-input"
+                          required={!autoGenPwd}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowResetPwd((v) => !v)}
+                          className="admin-pwd-eye"
+                          aria-label="Hiện/ẩn mật khẩu"
+                        >
+                          <span className="material-symbols-outlined">
+                            {showResetPwd ? "visibility_off" : "visibility"}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <label className="admin-check-card">
+                    <input
+                      type="checkbox"
+                      checked={sendEmailOpt}
+                      onChange={(e) => setSendEmailOpt(e.target.checked)}
+                    />
+                    <div>
+                      <div className="admin-check-title">
+                        Tự động gửi Email thông báo đính kèm mật khẩu tạm thời
+                      </div>
+                      <div className="admin-check-desc">
+                        {smtpConfigured
+                          ? `Gửi thẳng tới hộp thư ${resetTarget.email} qua SMTP đã cấu hình.`
+                          : "SMTP chưa được bật trong backend/.env — hệ thống sẽ hiện phiếu bàn giao 1 lần để sao chép dự phòng."}
+                      </div>
+                    </div>
+                  </label>
+
+                  <div className="modal-footer">
+                    <button
+                      type="button"
+                      disabled={resetting}
+                      onClick={() => setResetTarget(null)}
+                      className="modal-btn modal-btn-secondary"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={resetting}
+                      className="modal-btn modal-btn-primary"
+                    >
+                      {resetting
+                        ? "Đang cấp lại & gửi..."
+                        : sendEmailOpt && smtpConfigured
+                          ? "Cấp lại & Gửi Email"
+                          : "Xác nhận cấp lại"}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -1049,174 +1219,176 @@ const AdminTemplatesPanel = () => {
               </button>
             </div>
 
-            <form onSubmit={handleSaveTemplate} className="modal-form admin-modal-scroll">
-              {formError && <div className="modal-error">{formError}</div>}
+            <div className="modal-body admin-modal-scroll">
+              <form onSubmit={handleSaveTemplate} className="modal-form">
+                {formError && <div className="modal-error">{formError}</div>}
 
-              <div className="admin-form-two-cols">
+                <div className="admin-form-two-cols">
+                  <div>
+                    <label className="modal-field-label">
+                      Tên mẫu bài báo <span className="modal-required">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={formName}
+                      onChange={(e) => setFormName(e.target.value)}
+                      placeholder="VD: IEEE Conference Paper (2 cột)"
+                      className="modal-input"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="modal-field-label">Nhãn phụ (Tagline)</label>
+                    <input
+                      type="text"
+                      value={formTagline}
+                      onChange={(e) => setFormTagline(e.target.value)}
+                      placeholder="VD: Chuẩn hội nghị khoa học quốc tế"
+                      className="modal-input"
+                    />
+                  </div>
+                </div>
+
+                <div className="admin-form-two-cols">
+                  <div>
+                    <label className="modal-field-label">Bố cục trang giấy</label>
+                    <select
+                      value={formLayout}
+                      onChange={(e) => setFormLayout(e.target.value)}
+                      className="modal-select"
+                    >
+                      <option value="single-column">1 cột (Báo cáo / Luận văn / APA)</option>
+                      <option value="two-column">2 cột (Hội nghị IEEE)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="modal-field-label">Chuẩn trích dẫn mặc định</label>
+                    <select
+                      value={formCitation}
+                      onChange={(e) => setFormCitation(e.target.value)}
+                      className="modal-select"
+                    >
+                      <option value="IEEE">IEEE ([1], [2]...)</option>
+                      <option value="APA">APA 7th ((Tác giả, Năm))</option>
+                    </select>
+                  </div>
+                </div>
+
                 <div>
-                  <label className="modal-label">
-                    Tên mẫu bài báo <span className="modal-required">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={formName}
-                    onChange={(e) => setFormName(e.target.value)}
-                    placeholder="VD: IEEE Conference Paper (2 cột)"
-                    className="modal-input"
-                    required
+                  <label className="modal-field-label">Mô tả mẫu bài báo</label>
+                  <textarea
+                    rows={2}
+                    value={formDesc}
+                    onChange={(e) => setFormDesc(e.target.value)}
+                    placeholder="Mô tả ngắn gọn mục đích sử dụng của mẫu này..."
+                    className="modal-textarea"
                   />
                 </div>
-                <div>
-                  <label className="modal-label">Nhãn phụ (Tagline)</label>
-                  <input
-                    type="text"
-                    value={formTagline}
-                    onChange={(e) => setFormTagline(e.target.value)}
-                    placeholder="VD: Chuẩn hội nghị khoa học quốc tế"
-                    className="modal-input"
-                  />
-                </div>
-              </div>
 
-              <div className="admin-form-two-cols">
-                <div>
-                  <label className="modal-label">Bố cục trang giấy</label>
-                  <select
-                    value={formLayout}
-                    onChange={(e) => setFormLayout(e.target.value)}
-                    className="modal-input"
-                  >
-                    <option value="single-column">1 cột (Báo cáo / Luận văn / APA)</option>
-                    <option value="two-column">2 cột (Hội nghị IEEE)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="modal-label">Chuẩn trích dẫn mặc định</label>
-                  <select
-                    value={formCitation}
-                    onChange={(e) => setFormCitation(e.target.value)}
-                    className="modal-input"
-                  >
-                    <option value="IEEE">IEEE ([1], [2]...)</option>
-                    <option value="APA">APA 7th ((Tác giả, Năm))</option>
-                  </select>
-                </div>
-              </div>
+                <div className="admin-sections-builder">
+                  <div className="admin-sections-header">
+                    <label className="modal-field-label" style={{ marginBottom: 0 }}>
+                      Danh sách đề mục cấu trúc ({formSections.length})
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormSections((prev) => [
+                          ...prev,
+                          createEmptySection(prev.length),
+                        ])
+                      }
+                      className="admin-btn-secondary"
+                    >
+                      <span className="material-symbols-outlined">add</span>
+                      <span>Thêm đề mục</span>
+                    </button>
+                  </div>
 
-              <div>
-                <label className="modal-label">Mô tả mẫu bài báo</label>
-                <textarea
-                  rows={2}
-                  value={formDesc}
-                  onChange={(e) => setFormDesc(e.target.value)}
-                  placeholder="Mô tả ngắn gọn mục đích sử dụng của mẫu này..."
-                  className="modal-textarea"
-                />
-              </div>
+                  <div className="admin-sections-list">
+                    {formSections.map((sec, idx) => (
+                      <div key={`${sec.id}-${idx}`} className="admin-section-item">
+                        <div className="admin-section-order">#{idx + 1}</div>
+                        <div className="admin-section-inputs">
+                          <input
+                            type="text"
+                            value={sec.title}
+                            onChange={(e) =>
+                              updateSectionField(idx, "title", e.target.value)
+                            }
+                            placeholder="Tiêu đề đề mục (VD: I. GIỚI THIỆU)"
+                            className="modal-input"
+                          />
+                          <input
+                            type="text"
+                            value={sec.placeholder}
+                            onChange={(e) =>
+                              updateSectionField(idx, "placeholder", e.target.value)
+                            }
+                            placeholder="Gợi ý nội dung cho người viết..."
+                            className="modal-input"
+                          />
+                        </div>
+                        <div className="admin-section-item-actions">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveSection(idx, -1)}
+                            title="Chuyển lên"
+                            className="admin-icon-btn"
+                          >
+                            <span className="material-symbols-outlined">arrow_upward</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === formSections.length - 1}
+                            onClick={() => moveSection(idx, 1)}
+                            title="Chuyển xuống"
+                            className="admin-icon-btn"
+                          >
+                            <span className="material-symbols-outlined">arrow_downward</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={formSections.length <= 1}
+                            onClick={() =>
+                              setFormSections((prev) =>
+                                prev.filter((_, i) => i !== idx),
+                              )
+                            }
+                            title="Xóa đề mục"
+                            className="admin-icon-btn danger"
+                          >
+                            <span className="material-symbols-outlined">delete</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
 
-              <div className="admin-sections-builder">
-                <div className="admin-sections-header">
-                  <label className="modal-label">
-                    Danh sách đề mục cấu trúc ({formSections.length})
-                  </label>
+                <div className="modal-footer">
                   <button
                     type="button"
-                    onClick={() =>
-                      setFormSections((prev) => [
-                        ...prev,
-                        createEmptySection(prev.length),
-                      ])
-                    }
-                    className="admin-btn-secondary"
+                    onClick={() => setModalOpen(false)}
+                    className="modal-btn modal-btn-secondary"
                   >
-                    <span className="material-symbols-outlined">add</span>
-                    <span>Thêm đề mục</span>
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="modal-btn modal-btn-primary"
+                  >
+                    {saving
+                      ? "Đang lưu..."
+                      : editingTemplate
+                        ? "Lưu thay đổi"
+                        : "Tạo mẫu"}
                   </button>
                 </div>
-
-                <div className="admin-sections-list">
-                  {formSections.map((sec, idx) => (
-                    <div key={`${sec.id}-${idx}`} className="admin-section-item">
-                      <div className="admin-section-order">#{idx + 1}</div>
-                      <div className="admin-section-inputs">
-                        <input
-                          type="text"
-                          value={sec.title}
-                          onChange={(e) =>
-                            updateSectionField(idx, "title", e.target.value)
-                          }
-                          placeholder="Tiêu đề đề mục (VD: I. GIỚI THIỆU)"
-                          className="modal-input"
-                        />
-                        <input
-                          type="text"
-                          value={sec.placeholder}
-                          onChange={(e) =>
-                            updateSectionField(idx, "placeholder", e.target.value)
-                          }
-                          placeholder="Gợi ý nội dung cho người viết..."
-                          className="modal-input"
-                        />
-                      </div>
-                      <div className="admin-section-item-actions">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => moveSection(idx, -1)}
-                          title="Chuyển lên"
-                          className="admin-icon-btn"
-                        >
-                          <span className="material-symbols-outlined">arrow_upward</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === formSections.length - 1}
-                          onClick={() => moveSection(idx, 1)}
-                          title="Chuyển xuống"
-                          className="admin-icon-btn"
-                        >
-                          <span className="material-symbols-outlined">arrow_downward</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={formSections.length <= 1}
-                          onClick={() =>
-                            setFormSections((prev) =>
-                              prev.filter((_, i) => i !== idx),
-                            )
-                          }
-                          title="Xóa đề mục"
-                          className="admin-icon-btn danger"
-                        >
-                          <span className="material-symbols-outlined">delete</span>
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="modal-footer-end">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="modal-button-secondary"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="modal-button-primary"
-                >
-                  {saving
-                    ? "Đang lưu..."
-                    : editingTemplate
-                      ? "Lưu thay đổi"
-                      : "Tạo mẫu"}
-                </button>
-              </div>
-            </form>
+              </form>
+            </div>
           </div>
         </div>
       )}
@@ -1492,59 +1664,61 @@ const AdminCategoriesPanel = () => {
               </button>
             </div>
 
-            <form onSubmit={handleSaveCategory} className="modal-form">
-              {formError && <div className="modal-error">{formError}</div>}
-              <div>
-                <label className="modal-label">
-                  Tên lĩnh vực <span className="modal-required">*</span>
-                </label>
-                <input
-                  type="text"
-                  maxLength={100}
-                  value={nameInput}
-                  onChange={(e) => setNameInput(e.target.value)}
-                  placeholder="VD: Trí tuệ nhân tạo (AI)"
-                  className="modal-input"
-                  required
-                />
-              </div>
-              <div>
-                <label className="modal-label">Mô tả ngắn</label>
-                <textarea
-                  rows={2}
-                  value={descInput}
-                  onChange={(e) => setDescInput(e.target.value)}
-                  placeholder="Mô tả phạm vi chuyên ngành..."
-                  className="modal-textarea"
-                />
-              </div>
-              <div>
-                <label className="modal-label">URL tham khảo (tùy chọn)</label>
-                <input
-                  type="url"
-                  value={urlInput}
-                  onChange={(e) => setUrlInput(e.target.value)}
-                  placeholder="https://..."
-                  className="modal-input"
-                />
-              </div>
-              <div className="modal-footer-end">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="modal-button-secondary"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="modal-button-primary"
-                >
-                  {saving ? "Đang lưu..." : editingCategory ? "Lưu thay đổi" : "Thêm mới"}
-                </button>
-              </div>
-            </form>
+            <div className="modal-body">
+              <form onSubmit={handleSaveCategory} className="modal-form">
+                {formError && <div className="modal-error">{formError}</div>}
+                <div>
+                  <label className="modal-field-label">
+                    Tên lĩnh vực <span className="modal-required">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={nameInput}
+                    onChange={(e) => setNameInput(e.target.value)}
+                    placeholder="VD: Trí tuệ nhân tạo (AI)"
+                    className="modal-input"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="modal-field-label">Mô tả ngắn</label>
+                  <textarea
+                    rows={2}
+                    value={descInput}
+                    onChange={(e) => setDescInput(e.target.value)}
+                    placeholder="Mô tả phạm vi chuyên ngành..."
+                    className="modal-textarea"
+                  />
+                </div>
+                <div>
+                  <label className="modal-field-label">URL tham khảo (tùy chọn)</label>
+                  <input
+                    type="url"
+                    value={urlInput}
+                    onChange={(e) => setUrlInput(e.target.value)}
+                    placeholder="https://..."
+                    className="modal-input"
+                  />
+                </div>
+                <div className="modal-footer">
+                  <button
+                    type="button"
+                    onClick={() => setModalOpen(false)}
+                    className="modal-btn modal-btn-secondary"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="modal-btn modal-btn-primary"
+                  >
+                    {saving ? "Đang lưu..." : editingCategory ? "Lưu thay đổi" : "Thêm mới"}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
         </div>
       )}

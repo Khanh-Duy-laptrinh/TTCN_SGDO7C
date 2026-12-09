@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useApp } from "../../context/AppContext";
 import { UserProfileModal } from "../modals/UserProfileModal";
+import { ForceChangePasswordModal } from "../modals/ForceChangePasswordModal";
+import { Toast } from "../common/Toast";
 import "./AdminLayout.css";
 
 // --------------------------------------------------------------------------
@@ -122,6 +124,8 @@ const AdminLayout = () => {
       </div>
 
       <UserProfileModal />
+      <ForceChangePasswordModal />
+      <Toast />
     </div>
   );
 };

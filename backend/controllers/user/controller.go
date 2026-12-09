@@ -182,12 +182,50 @@ func (ctrl *Controller) ChangePassword(c *gin.Context) {
 		return
 	}
 
-	if svcErr := ctrl.service.ChangePassword(c.Request.Context(), userID, req); svcErr != nil {
+	profile, svcErr := ctrl.service.ChangePassword(c.Request.Context(), userID, req)
+	if svcErr != nil {
 		c.JSON(svcErr.StatusCode, gin.H{"message": svcErr.Message})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"message": "Đổi mật khẩu thành công!",
+		"user":    profile,
+	})
+}
+
+// ForgotPassword xử lý HTTP POST /api/auth/forgot-password gửi mã OTP 6 số qua Email
+func (ctrl *Controller) ForgotPassword(c *gin.Context) {
+	var req usermodel.ForgotPasswordRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Vui lòng nhập địa chỉ email học thuật hợp lệ"})
+		return
+	}
+
+	if svcErr := ctrl.service.RequestForgotPasswordOTP(c.Request.Context(), req); svcErr != nil {
+		c.JSON(svcErr.StatusCode, gin.H{"message": svcErr.Message})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message": "Nếu email tồn tại và đang hoạt động, mã OTP 6 số (hiệu lực 10 phút) đã được gửi tới hộp thư của bạn.",
+	})
+}
+
+// ConfirmResetOTP xử lý HTTP POST /api/auth/reset-password-otp xác nhận OTP & gửi MK tạm qua Email
+func (ctrl *Controller) ConfirmResetOTP(c *gin.Context) {
+	var req usermodel.VerifyResetOTPRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Vui lòng nhập đầy đủ email hợp lệ và mã OTP 6 chữ số"})
+		return
+	}
+
+	if svcErr := ctrl.service.VerifyOTPAndSendTempPassword(c.Request.Context(), req); svcErr != nil {
+		c.JSON(svcErr.StatusCode, gin.H{"message": svcErr.Message})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message": "Xác minh OTP thành công! Mật khẩu tạm thời mới đã được gửi tới email của bạn. Vui lòng đăng nhập và đổi sang mật khẩu cá nhân mới.",
 	})
 }

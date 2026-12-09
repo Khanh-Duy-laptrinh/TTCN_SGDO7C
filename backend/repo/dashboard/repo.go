@@ -30,6 +30,14 @@ func NewRepository(db *gorm.DB) Repository {
 // Điều kiện lọc các dự án mà user hiện là Owner hoặc thành viên ACTIVE chưa rời nhóm
 const activeProjectIDsSubquery = `SELECT p_scope.id FROM project p_scope WHERE p_scope.owner_id = ? OR p_scope.id IN (SELECT pm_scope.project_id FROM project_member pm_scope WHERE pm_scope.user_id = ? AND pm_scope.status = 'ACTIVE' AND pm_scope.leave_at IS NULL)`
 
+// Điều kiện kiểm tra user là Chủ nhiệm chính hoặc Đồng chủ nhiệm đang ACTIVE của một dự án
+func isProjectOwnerSQL(alias string) string {
+	return fmt.Sprintf(
+		`(%s.owner_id = ? OR EXISTS (SELECT 1 FROM project_member pm_own WHERE pm_own.project_id = %s.id AND pm_own.user_id = ? AND pm_own.status = 'ACTIVE' AND pm_own.leave_at IS NULL AND UPPER(pm_own.member_role) = 'OWNER'))`,
+		alias, alias,
+	)
+}
+
 func (r *repository) GetSummaryKPI(ctx context.Context, userID uint) (dashmodel.SummaryKPI, error) {
 	var summary dashmodel.SummaryKPI
 
@@ -63,12 +71,12 @@ func (r *repository) GetSummaryKPI(ctx context.Context, userID uint) (dashmodel.
 	}
 	summary.TotalManuscripts = totalManuscripts
 
-	// 4. Active tasks (chỉ đếm công việc dự án đang mở theo đúng quyền: Owner đếm tất cả, Member chỉ đếm task được giao)
+	// 4. Active tasks (chỉ đếm công việc dự án đang mở theo đúng quyền: Chủ nhiệm chính/Đồng chủ nhiệm đếm tất cả, Member chỉ đếm task được giao)
 	var activeTasks int64
 	err = r.db.WithContext(ctx).Table("task").
 		Joins("JOIN project p_task ON p_task.id = task.project_id").
 		Where("UPPER(task.status) IN ('TODO', 'IN_PROGRESS', 'REVIEW') AND task.project_id IN ("+activeProjectIDsSubquery+")", userID, userID).
-		Where("p_task.owner_id = ? OR task.id IN (SELECT tm.task_id FROM task_member tm WHERE tm.user_id = ?)", userID, userID).
+		Where(isProjectOwnerSQL("p_task")+" OR task.id IN (SELECT tm.task_id FROM task_member tm WHERE tm.user_id = ?)", userID, userID, userID).
 		Count(&activeTasks).Error
 	if err != nil {
 		return summary, err
@@ -360,7 +368,7 @@ func (r *repository) GetRecentTasks(ctx context.Context, userID uint, limit int)
 	}
 
 	var rows []taskRow
-	// Cô lập task theo phạm vi dự án hợp lệ và quyền phụ trách (Owner thấy tất cả, Member chỉ thấy task được giao)
+	// Cô lập task theo phạm vi dự án hợp lệ và quyền phụ trách (Chủ nhiệm chính/Đồng chủ nhiệm thấy tất cả, Member chỉ thấy task được giao)
 	query := `
 		SELECT 
 			t.id,
@@ -374,11 +382,11 @@ func (r *repository) GetRecentTasks(ctx context.Context, userID uint, limit int)
 		FROM task t
 		LEFT JOIN project p ON t.project_id = p.id
 		WHERE t.project_id IN (` + activeProjectIDsSubquery + `)
-		  AND (p.owner_id = ? OR t.id IN (SELECT tm.task_id FROM task_member tm WHERE tm.user_id = ?))
+		  AND (` + isProjectOwnerSQL("p") + ` OR t.id IN (SELECT tm.task_id FROM task_member tm WHERE tm.user_id = ?))
 		ORDER BY t.created_at DESC, t.id DESC
 		LIMIT ?
 	`
-	err := r.db.WithContext(ctx).Raw(query, userID, userID, userID, userID, limit).Scan(&rows).Error
+	err := r.db.WithContext(ctx).Raw(query, userID, userID, userID, userID, userID, limit).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}

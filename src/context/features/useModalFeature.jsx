@@ -20,9 +20,9 @@ export const useModalFeature = () => {
     setManuscriptTargetProject(null);
   };
 
-  const openAddPaperModal = (paper) => {
-    setPaperForProject(paper);
-    setAddPaperModalOpen(true);
+  const openAddPaperModal = (paperOrList) => {
+    setPaperForProject(paperOrList || null);
+    setAddPaperModalOpen(Boolean(paperOrList));
   };
 
   const closeAddPaperModal = () => {

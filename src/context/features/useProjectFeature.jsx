@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export const API_BASE =
   import.meta.env.VITE_API_BASE_URL || "http://localhost:8080";
@@ -147,6 +147,10 @@ export const toProject = (data, options = {}) => {
     code: String(data.code || `PRJ-${id.padStart(3, "0")}`),
     ownerId: String(data.owner_id || ""),
     isOwner: Boolean(data.is_owner),
+    isPrimaryOwner: Boolean(data.is_primary_owner),
+    memberRole: String(
+      data.member_role || (data.is_owner ? "OWNER" : "MEMBER"),
+    ).toUpperCase(),
     name: String(data.name || ""),
     description: String(data.description || options.description || ""),
     category: String(data.category || options.category || DEFAULT_CATEGORY),
@@ -156,7 +160,7 @@ export const toProject = (data, options = {}) => {
         (status === "COMPLETED"
           ? "Hoàn thành"
           : status === "ARCHIVED"
-            ? "Lưu trữ"
+            ? "Đã ẩn"
             : status === "ON_HOLD"
               ? "Tạm dừng"
               : "Đang tiến hành"),
@@ -186,40 +190,96 @@ export const useProjectFeature = (showToast, currentUser = null) => {
   const [projects, setProjects] = useState([]);
   const [pendingInvitations, setPendingInvitations] = useState([]);
   const [loadingInvitations, setLoadingInvitations] = useState(false);
+  const invitationsLoadedRef = useRef(false);
+  const knownInvitationIdsRef = useRef(new Set());
 
   // Tải danh sách lời mời tham gia dự án đang chờ phản hồi của người dùng hiện tại
-  const fetchMyInvitations = useCallback(async () => {
+  // Hỗ trợ silent = true cho polling nền & window focus để không làm nháy UI
+  const fetchMyInvitations = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!currentUser?.id || currentUser?.isAdmin) {
+        setPendingInvitations([]);
+        invitationsLoadedRef.current = false;
+        knownInvitationIdsRef.current = new Set();
+        return [];
+      }
+
+      if (!silent) {
+        setLoadingInvitations(true);
+      }
+      try {
+        const response = await fetch(`${API_BASE}/api/projects/invitations`, {
+          method: "GET",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+        });
+        if (!response.ok) return [];
+
+        const data = await response.json();
+        const list = Array.isArray(data.invitations) ? data.invitations : [];
+
+        const nextIds = new Set(
+          list.map((inv) => Number(inv.id || inv.project_id || 0)).filter(Boolean),
+        );
+        if (silent && invitationsLoadedRef.current && showToast) {
+          const hasBrandNewInvite = list.some((inv) => {
+            const invKey = Number(inv.id || inv.project_id || 0);
+            return invKey > 0 && !knownInvitationIdsRef.current.has(invKey);
+          });
+          if (hasBrandNewInvite) {
+            showToast("Bạn vừa nhận được lời mời tham gia dự án mới!", "info");
+          }
+        }
+        invitationsLoadedRef.current = true;
+        knownInvitationIdsRef.current = nextIds;
+
+        setPendingInvitations((prev) => {
+          const prevSig = prev
+            .map((p) => `${p.id}:${p.project_id}:${p.status || ""}`)
+            .join("|");
+          const nextSig = list
+            .map((p) => `${p.id}:${p.project_id}:${p.status || ""}`)
+            .join("|");
+          return prevSig === nextSig ? prev : list;
+        });
+        return list;
+      } catch {
+        return [];
+      } finally {
+        if (!silent) {
+          setLoadingInvitations(false);
+        }
+      }
+    },
+    [currentUser?.id, currentUser?.isAdmin, showToast],
+  );
+
+  // Tự động nạp lời mời khi đăng nhập và tự làm mới khi chuyển tab/focus hoặc định kỳ 15s (TC-08 không cần F5)
+  useEffect(() => {
     if (!currentUser?.id || currentUser?.isAdmin) {
       setPendingInvitations([]);
-      return [];
+      invitationsLoadedRef.current = false;
+      knownInvitationIdsRef.current = new Set();
+      return undefined;
     }
 
-    setLoadingInvitations(true);
-    try {
-      const response = await fetch(`${API_BASE}/api/projects/invitations`, {
-        method: "GET",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-      });
-      if (!response.ok) return [];
+    fetchMyInvitations({ silent: false });
 
-      const data = await response.json();
-      const list = Array.isArray(data.invitations) ? data.invitations : [];
-      setPendingInvitations(list);
-      return list;
-    } catch {
-      return [];
-    } finally {
-      setLoadingInvitations(false);
-    }
-  }, [currentUser?.id, currentUser?.isAdmin]);
+    const refreshQuietly = () => {
+      if (document.visibilityState === "visible") {
+        fetchMyInvitations({ silent: true });
+      }
+    };
 
-  useEffect(() => {
-    if (currentUser?.id && !currentUser?.isAdmin) {
-      fetchMyInvitations();
-    } else {
-      setPendingInvitations([]);
-    }
+    window.addEventListener("focus", refreshQuietly);
+    document.addEventListener("visibilitychange", refreshQuietly);
+    const pollTimer = setInterval(refreshQuietly, 15000);
+
+    return () => {
+      window.removeEventListener("focus", refreshQuietly);
+      document.removeEventListener("visibilitychange", refreshQuietly);
+      clearInterval(pollTimer);
+    };
   }, [currentUser?.id, currentUser?.isAdmin, fetchMyInvitations]);
 
   const fetchProjects = async ({ page = 1, limit = PROJECTS_PER_PAGE } = {}) => {
@@ -309,6 +369,36 @@ export const useProjectFeature = (showToast, currentUser = null) => {
     return updatedProject;
   };
 
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Bổ nhiệm hoặc miễn nhiệm Đồng chủ nhiệm (OWNER / MEMBER) trong dự án
+  // - Cách hoạt động : Chỉ Chủ nhiệm chính được gọi PATCH /api/projects/:id/members/:userId/role
+  // - Lưu ý          : Trả về bản ghi ProjectMemberResponse mới nhất để modal cập nhật ngay
+  // --------------------------------------------------------------------------
+  const updateProjectMemberRole = async (projectId, targetUserId, role) => {
+    const response = await fetch(
+      `${API_BASE}/api/projects/${projectId}/members/${targetUserId}/role`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ role }),
+      },
+    );
+
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(
+        result.message || "Không thể cập nhật vai trò thành viên dự án",
+      );
+    }
+
+    showToast(
+      result.message || "Đã cập nhật vai trò thành viên thành công!",
+      "success",
+    );
+    return result.member;
+  };
+
   // Chấp nhận lời mời tham gia dự án (INVITED -> ACTIVE)
   const acceptProjectInvitation = async (projectId) => {
     const response = await fetch(
@@ -387,6 +477,7 @@ export const useProjectFeature = (showToast, currentUser = null) => {
     fetchProjects,
     addProject,
     updateProject,
+    updateProjectMemberRole,
     getProjectById,
     pendingInvitations,
     loadingInvitations,

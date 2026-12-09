@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from "react";
+import { createContext, useCallback, useContext, useRef, useState } from "react";
 import { useAuthFeature } from "./features/useAuthFeature";
 import { useProjectFeature } from "./features/useProjectFeature";
 import { usePaperFeature } from "./features/usePaperFeature";
@@ -10,11 +10,19 @@ const AppContext = createContext(undefined);
 
 export const AppProvider = ({ children }) => {
   const [toast, setToast] = useState(null);
+  const toastTimerRef = useRef(null);
 
-  const showToast = (message, type = "success") => {
+  // Giữ tham chiếu ổn định cho showToast để không làm hủy các effect/debounce đang chờ ở các trang con
+  const showToast = useCallback((message, type = "success") => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
     setToast({ message, type });
-    setTimeout(() => setToast(null), 3200);
-  };
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3200);
+  }, []);
 
   const auth = useAuthFeature(showToast);
   const project = useProjectFeature(showToast, auth.user);

@@ -703,6 +703,7 @@ func (r *repository) FindDocumentByID(ctx context.Context, id uint) (*rsdocument
 		}
 		return nil, err
 	}
+	doc.HasFullText = strings.TrimSpace(doc.FullText) != ""
 	return &doc, nil
 }
 
@@ -834,6 +835,7 @@ func (r *repository) GetProjectReferences(ctx context.Context, projectID uint) (
 
 	docMap := make(map[uint]rsdocumentmodel.Entity, len(docs))
 	for _, d := range docs {
+		d.HasFullText = strings.TrimSpace(d.FullText) != ""
 		docMap[d.ID] = d
 	}
 

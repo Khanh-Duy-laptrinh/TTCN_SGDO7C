@@ -47,6 +47,8 @@ type SyncRAGResponse struct {
 	FullTextIndexed  int    `json:"full_text_indexed"`
 	AbstractFallback int    `json:"abstract_fallback"`
 	Skipped          int    `json:"skipped"`
+	CachedFullText   int    `json:"cached_full_text"`
+	CachedAbstract   int    `json:"cached_abstract"`
 	Failed           int    `json:"failed"`
 	Message          string `json:"message"`
 }

@@ -149,6 +149,8 @@ const ManuscriptEditorPage = () => {
   const [activeVersionId, setActiveVersionId] = useState(0);
   const [activeVersionNumber, setActiveVersionNumber] = useState(1);
   const [saveState, setSaveState] = useState("saved"); // "saved" | "dirty" | "saving" | "error"
+  const [saveErrorMsg, setSaveErrorMsg] = useState("");
+  const [dirtySeq, setDirtySeq] = useState(0);
   const [lastSavedTime, setLastSavedTime] = useState("");
 
   // State theo dõi cấu trúc TipTap (cập nhật mượt mỗi lần editor thay đổi nội dung / con trỏ)
@@ -174,14 +176,33 @@ const ManuscriptEditorPage = () => {
   const [linkDialogOpen, setLinkDialogOpen] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState("");
 
+  // State cho modal xem trước & tải gói dự án LaTeX (.zip tương thích Overleaf)
+  const [latexModalOpen, setLatexModalOpen] = useState(false);
+  const [latexLoading, setLatexLoading] = useState(false);
+  const [latexDownloading, setLatexDownloading] = useState(false);
+  const [latexActiveTab, setLatexActiveTab] = useState("main");
+  const [latexPreviewData, setLatexPreviewData] = useState(null);
+
   // Cờ ngăn vòng lặp auto-save khi vừa nạp nội dung từ server vào editor
   const isHydratingRef = useRef(false);
+  const isSavingRef = useRef(false);
+  const dirtySeqRef = useRef(0);
+  const appliedEditorKeyRef = useRef("");
   const autoSaveTimerRef = useRef(null);
   const latestPayloadRef = useRef(null);
+  const persistVersionContentRef = useRef(null);
   const abstractTextareaRef = useRef(null);
   const exportPdfHandlerRef = useRef(null);
   const printPreviewRef = useRef(false);
   printPreviewRef.current = printPreview;
+
+  // Đánh dấu có chỉnh sửa mới (tăng dirtySeq để luôn đặt lại debounce chính xác sau lần gõ cuối)
+  const markDirty = useCallback(() => {
+    dirtySeqRef.current += 1;
+    setDirtySeq(dirtySeqRef.current);
+    setSaveErrorMsg("");
+    setSaveState((prev) => (prev === "saving" ? "saving" : "dirty"));
+  }, []);
 
   const latestVersionNum = detail?.versions?.[0]?.version_number || activeVersionNumber;
   const isViewingOldVersion = Boolean(detail && activeVersionNumber > 0 && activeVersionNumber < latestVersionNum);
@@ -203,7 +224,7 @@ const ManuscriptEditorPage = () => {
       const structure = extractTipTapStructure(ed);
       setDocStructure(structure);
       setBodyWordCount(countWords(ed.getText()));
-      setSaveState("dirty");
+      markDirty();
     },
     onSelectionUpdate: () => {
       // Tăng tick để thanh Toolbar cập nhật chính xác trạng thái Bold/Heading/Table tại con trỏ
@@ -262,10 +283,14 @@ const ManuscriptEditorPage = () => {
       });
       setActiveVersionId(Number(ver.id || 0));
       setActiveVersionNumber(Number(ver.version_number || 1));
+      dirtySeqRef.current = 0;
+      setDirtySeq(0);
+      setSaveErrorMsg("");
       setSaveState("saved");
 
       if (editor) {
         isHydratingRef.current = true;
+        appliedEditorKeyRef.current = `${Number(ver.id || 0)}:${String(ver.updated_at || "")}`;
         const proseDoc =
           contentObj.doc && contentObj.doc.type === "doc"
             ? contentObj.doc
@@ -342,16 +367,26 @@ const ManuscriptEditorPage = () => {
   useEffect(() => {
     setPrintPreview(false);
     setActiveVersionId(0);
+    appliedEditorKeyRef.current = "";
     setDetail(location.state?.initialDetail || null);
     fetchPaperWorkspace();
   }, [projectId, paperId]);
 
   // Nếu editor khởi tạo sau khi đã có state detail (từ Router state) -> nạp ngay vào TipTap
   useEffect(() => {
-    if (editor && detail && activeVersionId === 0) {
+    const ver = detail?.active_version;
+    const expectedKey = ver
+      ? `${Number(ver.id || 0)}:${String(ver.updated_at || "")}`
+      : "";
+    if (
+      editor &&
+      detail &&
+      ver?.id &&
+      appliedEditorKeyRef.current !== expectedKey
+    ) {
       applyDetailToEditor(detail);
     }
-  }, [editor, detail, activeVersionId, applyDetailToEditor]);
+  }, [editor, detail, applyDetailToEditor]);
 
   // Cập nhật chế độ editable khi quyền sửa hoặc Xem bản in thay đổi (truyền emitUpdate=false tránh kích hoạt onUpdate nhầm)
   useEffect(() => {
@@ -413,9 +448,13 @@ const ManuscriptEditorPage = () => {
   const persistVersionContent = useCallback(
     async ({ isAutoSave = false, customSummary = "", showFeedback = false } = {}) => {
       if (!canEdit || !activeVersionId || !editor) return false;
+      if (isSavingRef.current) return false;
+
       const contentObj = latestPayloadRef.current || buildContentPayload();
       if (!contentObj) return false;
 
+      const savingSeq = dirtySeqRef.current;
+      isSavingRef.current = true;
       setSaveState("saving");
       try {
         const res = await fetch(
@@ -435,13 +474,20 @@ const ManuscriptEditorPage = () => {
         if (!res.ok) {
           throw new Error(data.message || "Không thể lưu nội dung bản thảo.");
         }
-        setSaveState("saved");
+        setSaveErrorMsg("");
         const now = new Date();
         setLastSavedTime(
           `${String(now.getHours()).padStart(2, "0")}:${String(
             now.getMinutes(),
           ).padStart(2, "0")}`,
         );
+        // Nếu trong lúc request đang gửi mà người dùng tiếp tục gõ, giữ trạng thái dirty để lưu nhịp tiếp theo
+        if (dirtySeqRef.current === savingSeq) {
+          setSaveState("saved");
+        } else {
+          setSaveState("dirty");
+          setDirtySeq(dirtySeqRef.current);
+        }
 
         // Đồng bộ lại số từ, số trích dẫn ở thẻ phiên bản hiện tại và lịch sử chỉnh sửa cột phải
         const currentWords =
@@ -488,32 +534,40 @@ const ManuscriptEditorPage = () => {
         }
         return true;
       } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : "Lỗi khi lưu bản thảo.";
+        setSaveErrorMsg(msg);
         setSaveState("error");
         if (!isAutoSave || showFeedback) {
-          showToast(
-            err instanceof Error ? err.message : "Lỗi khi lưu bản thảo.",
-            "error",
-          );
+          showToast(msg, "error");
         }
         return false;
+      } finally {
+        isSavingRef.current = false;
       }
     },
     [canEdit, activeVersionId, editor, buildContentPayload, projectId, paperId, showToast],
   );
 
-  // Tự động lưu nháp sau 1.5 giây ngừng thao tác (Debounce Auto-Save)
+  persistVersionContentRef.current = persistVersionContent;
+
+  // Tự động lưu nháp sau 1.5 giây kể từ lần gõ cuối cùng (Debounce ổn định, không bị reset bởi re-render)
   useEffect(() => {
-    if (saveState !== "dirty" || !canEdit || !activeVersionId) return undefined;
+    if (dirtySeq === 0 || !canEdit || !activeVersionId) return undefined;
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
 
     autoSaveTimerRef.current = setTimeout(() => {
-      persistVersionContent({ isAutoSave: true });
+      autoSaveTimerRef.current = null;
+      persistVersionContentRef.current?.({ isAutoSave: true });
     }, 1500);
 
     return () => {
-      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
     };
-  }, [saveState, canEdit, activeVersionId, persistVersionContent]);
+  }, [dirtySeq, canEdit, activeVersionId]);
 
   // Hỗ trợ phím tắt Ctrl+S / Cmd+S (lưu) và Ctrl+P / Cmd+P (xuất PDF chuẩn A4)
   useEffect(() => {
@@ -566,6 +620,7 @@ const ManuscriptEditorPage = () => {
   );
 
   // Đăng ký cầu nối để CitationModal dùng chung từ AppLayout chèn đúng vào TipTap hiện tại
+  const citedDocIdsKey = docStructure.orderedDocIds.join(",");
   useEffect(() => {
     registerEditorCitationBridge(
       {
@@ -584,7 +639,7 @@ const ManuscriptEditorPage = () => {
     detail?.project_name,
     detail?.project_references,
     citationStyle,
-    docStructure.orderedDocIds,
+    citedDocIdsKey,
     registerEditorCitationBridge,
     handleInsertCitationAtCursor,
   ]);
@@ -627,7 +682,7 @@ const ManuscriptEditorPage = () => {
     const changed = citationStyle !== nextStyle || layoutMode !== suggestedLayout;
     setCitationStyle(nextStyle);
     setLayoutMode(suggestedLayout);
-    if (canEdit && changed) setSaveState("dirty");
+    if (canEdit && changed) markDirty();
     showToast(
       nextStyle === "APA"
         ? "Đã áp dụng chuẩn bài báo APA 7th (1 cột, trích dẫn (Tác giả, Năm))."
@@ -638,7 +693,7 @@ const ManuscriptEditorPage = () => {
 
   const handleLayoutToggle = (nextLayout) => {
     setLayoutMode(nextLayout);
-    if (canEdit) setSaveState("dirty");
+    if (canEdit) markDirty();
   };
 
   // Lưu tiêu đề hoặc trạng thái bản thảo lên bảng paper
@@ -682,7 +737,7 @@ const ManuscriptEditorPage = () => {
     if (members.length === 0) return;
     const names = members.map((m) => m.user_name).filter(Boolean).join(", ");
     setHeaderMeta((prev) => ({ ...prev, authors_text: names }));
-    setSaveState("dirty");
+    markDirty();
     showToast("Đã điền tên các thành viên dự án vào danh sách tác giả!", "info");
   };
 
@@ -976,6 +1031,105 @@ const ManuscriptEditorPage = () => {
   };
   exportPdfHandlerRef.current = handleExportPDF;
 
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Xây dựng URL xuất LaTeX & đồng bộ auto-save trước khi tải/xem trước
+  // - Cách hoạt động :
+  //   1. Dọn hẹn giờ auto-save và ghi ngay phần chỉnh sửa đang chờ (nếu được phép sửa)
+  //      để mã nguồn main.tex và references.bib khớp 100% nội dung trên trình soạn thảo.
+  //   2. Truyền version_id, layout và citation_style hiện tại qua query params để
+  //      cho phép xuất & thử đổi chuẩn IEEE / APA kể cả trên phiên bản lịch sử Chỉ xem.
+  // --------------------------------------------------------------------------
+  const buildLatexExportUrl = async (mode = "zip") => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    if (saveState === "dirty" && canEdit) {
+      await persistVersionContent({ isAutoSave: true });
+    }
+    const params = new URLSearchParams();
+    if (activeVersionId > 0) {
+      params.set("version_id", String(activeVersionId));
+    }
+    params.set("layout", layoutMode === "two-column" ? "two-column" : "single-column");
+    params.set("citation_style", citationStyle === "APA" ? "APA" : "IEEE");
+    if (mode === "preview") {
+      params.set("mode", "preview");
+    }
+    return `${API_BASE}/api/projects/${projectId}/papers/${paperId}/export-latex?${params.toString()}`;
+  };
+
+  const handleOpenLatexModal = async () => {
+    setLatexModalOpen(true);
+    setLatexActiveTab("main");
+    setLatexLoading(true);
+    try {
+      const url = await buildLatexExportUrl("preview");
+      const res = await fetch(url, { credentials: "include" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || "Không thể tạo mã nguồn LaTeX");
+      }
+      setLatexPreviewData(data);
+    } catch (err) {
+      setLatexModalOpen(false);
+      showToast(err.message || "Lỗi khi xem trước mã nguồn LaTeX", "error");
+    } finally {
+      setLatexLoading(false);
+    }
+  };
+
+  const handleDownloadLatexZip = async () => {
+    if (latexDownloading) return;
+    setLatexDownloading(true);
+    try {
+      const url = await buildLatexExportUrl("zip");
+      const res = await fetch(url, { credentials: "include" });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.message || "Không thể tải gói dự án LaTeX (.zip)");
+      }
+      const blob = await res.blob();
+      const disp = res.headers.get("Content-Disposition") || "";
+      let filename = latexPreviewData?.filename || "ban_thao_LaTeX.zip";
+      const matchUtf8 = disp.match(/filename\*=UTF-8''([^;]+)/i);
+      const matchAscii = disp.match(/filename="([^"]+)"/i);
+      if (matchUtf8?.[1]) {
+        filename = decodeURIComponent(matchUtf8[1]);
+      } else if (matchAscii?.[1]) {
+        filename = matchAscii[1];
+      }
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      showToast(`Đã tải xuống gói LaTeX "${filename}" (sẵn sàng mở trên Overleaf)!`, "success");
+    } catch (err) {
+      showToast(err.message || "Lỗi khi tải file .zip LaTeX", "error");
+    } finally {
+      setLatexDownloading(false);
+    }
+  };
+
+  const handleCopyLatexCode = async () => {
+    if (!latexPreviewData) return;
+    const content =
+      latexActiveTab === "bib"
+        ? latexPreviewData.references_bib || ""
+        : latexPreviewData.main_tex || "";
+    const label = latexActiveTab === "bib" ? "references.bib" : "main.tex";
+    try {
+      await navigator.clipboard.writeText(content);
+      showToast(`Đã sao chép toàn bộ nội dung ${label}!`, "success");
+    } catch {
+      showToast("Trình duyệt chặn ghi clipboard tự động; vui lòng bôi đen trong khung mã để sao chép.", "info");
+    }
+  };
+
   // Tính tổng từ & thời gian đọc + lọc danh sách tài liệu dự án cột phải
   const abstractWords = countWords(headerMeta.abstract);
   const totalWords = bodyWordCount + abstractWords;
@@ -1111,7 +1265,7 @@ const ManuscriptEditorPage = () => {
             <span>v{activeVersionNumber}</span>
           </button>
 
-          <div className="editor-save-indicator">
+          <div className="editor-save-indicator" title={saveErrorMsg || undefined}>
             <span
               className={`material-symbols-outlined ${saveState === "saving" ? "editor-save-spin" : ""}`}
               style={{
@@ -1234,6 +1388,18 @@ const ManuscriptEditorPage = () => {
 
           <button
             type="button"
+            onClick={handleOpenLatexModal}
+            className="editor-export-latex-btn"
+            title="Xem mã nguồn và xuất gói dự án LaTeX (.zip tương thích Overleaf)"
+          >
+            <span className="material-symbols-outlined" style={{ fontSize: "15px" }}>
+              code
+            </span>
+            <span>Xuất LaTeX</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleExportPDF}
             className="editor-export-pdf-btn"
             title="Xuất bản thảo thành file PDF chuẩn in ấn A4 (Ctrl+P)"
@@ -1274,14 +1440,14 @@ const ManuscriptEditorPage = () => {
         </div>
       )}
 
-      {/* Cảnh báo chế độ Chỉ xem nếu dự án tạm dừng / hoàn thành / lưu trữ hoặc đang xem bản cũ */}
+      {/* Cảnh báo chế độ Chỉ xem nếu dự án tạm dừng / hoàn thành / đã ẩn hoặc đang xem bản cũ */}
       {!detail?.can_edit && (
         <div className="editor-readonly-banner">
           <span className="material-symbols-outlined" style={{ fontSize: "16px" }}>
             lock
           </span>
           <span>
-            Dự án đang ở trạng thái <strong>{detail.project_status}</strong> (hoặc bản thảo đã lưu trữ) — Trình soạn thảo đang ở chế độ{" "}
+            Dự án đang ở trạng thái <strong>{detail.project_status}</strong> (hoặc bản thảo đang Đã ẩn) — Trình soạn thảo đang ở chế độ{" "}
             <strong>Chỉ xem &amp; Xuất PDF</strong>.
           </span>
         </div>
@@ -1508,16 +1674,11 @@ const ManuscriptEditorPage = () => {
                   disabled={!isSheetEditable}
                   onChange={(e) => {
                     setHeaderMeta((prev) => ({ ...prev, tagline: e.target.value }));
-                    setSaveState("dirty");
+                    markDirty();
                   }}
                   className="editor-sheet-tagline-input editor-interactive-only"
                   aria-label="Nhãn bản thảo"
                 />
-                {headerMeta.tagline?.trim() && (
-                  <div className="editor-print-only editor-print-tagline">
-                    {headerMeta.tagline}
-                  </div>
-                )}
 
                 <h1 className="editor-sheet-title">{paperTitle}</h1>
 
@@ -1528,7 +1689,7 @@ const ManuscriptEditorPage = () => {
                     disabled={!isSheetEditable}
                     onChange={(e) => {
                       setHeaderMeta((prev) => ({ ...prev, authors_text: e.target.value }));
-                      setSaveState("dirty");
+                      markDirty();
                     }}
                     placeholder="Tên tác giả 1*, Tên tác giả 2..."
                     className="editor-sheet-authors-input"
@@ -1557,7 +1718,7 @@ const ManuscriptEditorPage = () => {
                   disabled={!isSheetEditable}
                   onChange={(e) => {
                     setHeaderMeta((prev) => ({ ...prev, affiliations_text: e.target.value }));
-                    setSaveState("dirty");
+                    markDirty();
                   }}
                   placeholder="Đơn vị công tác / Trường / Khoa..."
                   className="editor-sheet-affil-input editor-interactive-only"
@@ -1588,7 +1749,7 @@ const ManuscriptEditorPage = () => {
                   disabled={!isSheetEditable}
                   onChange={(e) => {
                     setHeaderMeta((prev) => ({ ...prev, abstract: e.target.value }));
-                    setSaveState("dirty");
+                    markDirty();
                   }}
                   placeholder="Tóm tắt ngắn gọn mục tiêu, phương pháp đề xuất và kết quả nổi bật (khuyến nghị 150–250 từ)..."
                   className="editor-abstract-textarea"
@@ -1601,7 +1762,7 @@ const ManuscriptEditorPage = () => {
                     disabled={!isSheetEditable}
                     onChange={(e) => {
                       setHeaderMeta((prev) => ({ ...prev, keywords: e.target.value }));
-                      setSaveState("dirty");
+                      markDirty();
                     }}
                     placeholder="Ví dụ: Transformer, Truy xuất tri thức, Trích dẫn khoa học"
                     className="editor-keywords-input"
@@ -2160,6 +2321,137 @@ const ManuscriptEditorPage = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Xem trước & Xuất gói dự án LaTeX (Overleaf-ready .zip) */}
+      {latexModalOpen && (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Xuất dự án LaTeX (Overleaf)"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLatexModalOpen(false);
+          }}
+        >
+          <div className="modal-card editor-latex-modal-card">
+            <div className="modal-header">
+              <div className="editor-latex-modal-title-wrap">
+                <h3 className="modal-title">Xuất dự án LaTeX (Overleaf)</h3>
+                <span className="editor-latex-format-pill">
+                  {citationStyle === "APA" ? "Chuẩn APA 7th" : "Chuẩn IEEE"} •{" "}
+                  {layoutMode === "two-column" ? "2 cột" : "1 cột"} • v{activeVersionNumber || 1}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLatexModalOpen(false)}
+                className="modal-close"
+                aria-label="Đóng hộp thoại xuất LaTeX"
+              >
+                <span className="material-symbols-outlined modal-close-symbol">close</span>
+              </button>
+            </div>
+
+            <div className="modal-body editor-latex-modal-body">
+              {latexLoading ? (
+                <div className="editor-latex-loading">
+                  <span className="material-symbols-outlined" style={{ fontSize: "24px" }}>
+                    hourglass_top
+                  </span>
+                  <span>Đang biên dịch cây văn bản sang LaTeX và đóng gói ảnh...</span>
+                </div>
+              ) : (
+                <>
+                  <div className="editor-latex-meta-row">
+                    <span>
+                      Gói xuất: <strong>{latexPreviewData?.filename || "ban_thao_LaTeX.zip"}</strong>
+                    </span>
+                    <span>
+                      Ảnh nhúng vào <code>figures/</code>:{" "}
+                      <strong>{latexPreviewData?.figures_count || 0}</strong> tệp
+                    </span>
+                  </div>
+
+                  {Array.isArray(latexPreviewData?.warnings) && latexPreviewData.warnings.length > 0 && (
+                    <div className="editor-latex-warning-box" role="status">
+                      <strong>Lưu ý hình ảnh ngoài ({latexPreviewData.warnings.length}):</strong>
+                      <ul>
+                        {latexPreviewData.warnings.map((w, idx) => (
+                          <li key={idx}>{w}</li>
+                        ))}
+                      </ul>
+                      <span>
+                        Hệ thống đã chèn khung giữ chỗ biên dịch an toàn vào <code>main.tex</code> để Overleaf không bị lỗi khi thiếu file ảnh.
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="editor-latex-tabs-bar">
+                    <div className="editor-latex-tabs">
+                      <button
+                        type="button"
+                        onClick={() => setLatexActiveTab("main")}
+                        className={`editor-latex-tab-btn ${latexActiveTab === "main" ? "is-active" : ""}`}
+                      >
+                        main.tex
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLatexActiveTab("bib")}
+                        className={`editor-latex-tab-btn ${latexActiveTab === "bib" ? "is-active" : ""}`}
+                      >
+                        references.bib
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyLatexCode}
+                      className="editor-top-action-btn"
+                    >
+                      <span className="material-symbols-outlined" style={{ fontSize: "15px" }}>
+                        content_copy
+                      </span>
+                      <span>Sao chép {latexActiveTab === "bib" ? ".bib" : ".tex"}</span>
+                    </button>
+                  </div>
+
+                  <pre className="editor-latex-code-view" aria-label="Mã nguồn LaTeX xem trước">
+                    {latexActiveTab === "bib"
+                      ? latexPreviewData?.references_bib || ""
+                      : latexPreviewData?.main_tex || ""}
+                  </pre>
+
+                  <p className="editor-latex-hint">
+                    Mẹo Overleaf: Nhấn <strong>Tải gói .zip Overleaf</strong> rồi vào Overleaf chọn{" "}
+                    <em>New Project → Upload Project</em> (khuyến nghị trình biên dịch mặc định <code>pdfLaTeX</code>).
+                  </p>
+                </>
+              )}
+            </div>
+
+            <div className="modal-footer">
+              <button
+                type="button"
+                onClick={() => setLatexModalOpen(false)}
+                className="modal-btn modal-btn-secondary"
+              >
+                Đóng
+              </button>
+              <button
+                type="button"
+                disabled={latexLoading || latexDownloading}
+                onClick={handleDownloadLatexZip}
+                className="modal-btn modal-btn-primary editor-latex-download-cta"
+              >
+                <span className="material-symbols-outlined" style={{ fontSize: "16px" }}>
+                  folder_zip
+                </span>
+                <span>{latexDownloading ? "Đang tải..." : "Tải gói .zip Overleaf"}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

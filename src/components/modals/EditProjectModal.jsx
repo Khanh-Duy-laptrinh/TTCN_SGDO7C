@@ -17,7 +17,13 @@ const EditProjectModal = ({
   project,
   onProjectUpdated
 }) => {
-  const { updateProject } = useApp();
+  const { updateProject, user: currentUser } = useApp();
+  const isPrimaryOwner = Boolean(
+    project?.isPrimaryOwner ??
+      (project?.ownerId &&
+        currentUser?.id &&
+        String(project.ownerId) === String(currentUser.id)),
+  );
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description || "");
   const [category, setCategory] = useState(project.category || "Trí tuệ nhân tạo (AI)");
@@ -79,8 +85,10 @@ const EditProjectModal = ({
         if (controller.signal.aborted) return;
         const list = Array.isArray(data) ? data : [];
         setMembers(list);
-        // Đồng bộ selectedOwnerId theo thành viên đang giữ vai trò is_owner
-        const ownerMember = list.find((m) => m.is_owner);
+        // Đồng bộ selectedOwnerId theo thành viên đang giữ vai trò Chủ nhiệm chính
+        const ownerMember =
+          list.find((m) => m.is_primary_owner) ||
+          list.find((m) => String(m.user_id) === String(project.ownerId));
         if (ownerMember?.user_id) {
           setSelectedOwnerId(String(ownerMember.user_id));
         }
@@ -101,7 +109,9 @@ const EditProjectModal = ({
 
   if (!isOpen) return null;
 
-  const currentOwnerMember = members.find((m) => m.is_owner);
+  const currentOwnerMember =
+    members.find((m) => m.is_primary_owner) ||
+    members.find((m) => String(m.user_id) === String(project.ownerId));
   const currentOwnerId = String(
     currentOwnerMember?.user_id || project.ownerId || "",
   );
@@ -109,7 +119,8 @@ const EditProjectModal = ({
     (m) => String(m.user_id) === String(selectedOwnerId),
   );
   const isTransferringOwner = Boolean(
-    selectedOwnerId &&
+    isPrimaryOwner &&
+      selectedOwnerId &&
       currentOwnerId &&
       String(selectedOwnerId) !== currentOwnerId,
   );
@@ -137,11 +148,13 @@ const EditProjectModal = ({
         name: name.trim(),
         description: description.trim(),
         category: finalCategory,
-        status,
       };
-      // Chỉ gửi new_owner_id lên API khi người dùng chọn thành viên khác làm Trưởng dự án
-      if (isTransferringOwner && Number(selectedOwnerId) > 0) {
-        payload.new_owner_id = Number(selectedOwnerId);
+      // Chỉ Chủ nhiệm chính mới được đổi trạng thái dự án và chuyển quyền Chủ nhiệm chính
+      if (isPrimaryOwner) {
+        payload.status = status;
+        if (isTransferringOwner && Number(selectedOwnerId) > 0) {
+          payload.new_owner_id = Number(selectedOwnerId);
+        }
       }
 
       const updated = await updateProject(project.id, payload);
@@ -241,24 +254,30 @@ const EditProjectModal = ({
             <select
               value={status}
               onChange={(e) => setStatus(e.target.value)}
+              disabled={!isPrimaryOwner || isSubmitting}
               className="modal-select"
             >
               <option value="ACTIVE">Đang tiến hành</option>
               <option value="ON_HOLD">Tạm dừng</option>
               <option value="COMPLETED">Hoàn thành</option>
-              <option value="ARCHIVED">Lưu trữ</option>
+              <option value="ARCHIVED">Đã ẩn (Đóng &amp; Ẩn)</option>
             </select>
+            {!isPrimaryOwner && (
+              <p className="modal-field-hint">
+                Chỉ Chủ nhiệm chính mới có quyền thay đổi trạng thái dự án.
+              </p>
+            )}
           </div>
 
           <div>
             <label htmlFor="edit-project-owner-select" className="modal-field-label">
-              Trưởng dự án / Chủ nhiệm đề tài
+              Chủ nhiệm chính đề tài
             </label>
             <select
               id="edit-project-owner-select"
               value={selectedOwnerId}
               onChange={(e) => setSelectedOwnerId(e.target.value)}
-              disabled={loadingMembers || isSubmitting}
+              disabled={!isPrimaryOwner || loadingMembers || isSubmitting}
               className="modal-select"
             >
               {loadingMembers ? (
@@ -269,20 +288,31 @@ const EditProjectModal = ({
                 members.map((member) => (
                   <option key={member.user_id} value={String(member.user_id)}>
                     {member.user_name} ({member.email})
-                    {member.is_owner ? " — Trưởng dự án hiện tại" : ""}
+                    {member.is_primary_owner
+                      ? " — Chủ nhiệm chính hiện tại"
+                      : member.is_owner
+                        ? " — Đồng chủ nhiệm"
+                        : ""}
                   </option>
                 ))
               ) : (
                 <option value={selectedOwnerId}>
-                  Trưởng dự án hiện tại
+                  Chủ nhiệm chính hiện tại
                 </option>
               )}
             </select>
 
-            {!loadingMembers && members.length <= 1 && (
+            {!isPrimaryOwner ? (
               <p className="modal-field-hint">
-                Dự án hiện chỉ có 1 thành viên. Hãy thêm thành viên ở mục &quot;Quản lý thành viên&quot; trước nếu muốn chuyển quyền Trưởng dự án.
+                Chỉ Chủ nhiệm chính mới có quyền chuyển giao vị trí Chủ nhiệm chính.
               </p>
+            ) : (
+              !loadingMembers &&
+              members.length <= 1 && (
+                <p className="modal-field-hint">
+                  Dự án hiện chỉ có 1 thành viên. Hãy thêm thành viên ở mục &quot;Quản lý thành viên&quot; trước nếu muốn chuyển quyền Chủ nhiệm chính.
+                </p>
+              )
             )}
 
             {isTransferringOwner && selectedMember && (
@@ -291,7 +321,7 @@ const EditProjectModal = ({
                   warning
                 </span>
                 <span>
-                  Sau khi lưu, quyền Trưởng dự án sẽ được chuyển cho{" "}
+                  Sau khi lưu, quyền Chủ nhiệm chính sẽ được chuyển cho{" "}
                   <strong>{selectedMember.user_name}</strong>. Bạn sẽ trở thành thành viên bình thường của dự án này.
                 </span>
               </div>

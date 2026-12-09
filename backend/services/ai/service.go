@@ -261,12 +261,43 @@ func (s *service) SyncProjectReferences(ctx context.Context, userID uint, projec
 		if targetDocID > 0 && doc.ID != targetDocID {
 			continue
 		}
+
+		hasFullText := strings.TrimSpace(doc.FullText) != ""
+		candidateURL := rsd.SanitizePDFURL(doc.FileURL)
+		if candidateURL == "" && doc.IsOpenAccess {
+			candidateURL = rsd.SanitizePDFURL(doc.OpenAccessURL)
+		}
+
 		if targetDocID == 0 {
-			// Nếu bài báo đã COMPLETED và đã có sẵn point trên Qdrant thì bỏ qua để tối ưu chi phí
 			cnt, cntErr := s.qdrant.CountByDocumentID(ctx, doc.ID)
 			if cntErr == nil && cnt > 0 && doc.ProcessingStatus == rsd.ProcessingStatusCompleted {
-				res.Skipped++
-				continue
+				// Nếu bài báo đã có toàn văn hoặc không có URL PDF khả thi -> giữ nguyên cache để tiết kiệm quota
+				if hasFullText || candidateURL == "" {
+					res.Skipped++
+					if hasFullText {
+						res.CachedFullText++
+					} else {
+						res.CachedAbstract++
+					}
+					continue
+				}
+
+				// Có URL PDF nhưng trước đó chỉ fallback Abstract (vd: timeout / HTTP 403 tạm thời) -> thử bóc PDF lại
+				extracted, pdfErr := airepo.ExtractPDFText(ctx, candidateURL)
+				if pdfErr != nil || strings.TrimSpace(extracted) == "" {
+					if pdfErr != nil {
+						_ = s.repo.UpdateDocumentRAGState(ctx, doc.ID, map[string]interface{}{
+							"processing_error": "Đã dùng Abstract cho RAG (PDF gốc không tải được: " + pdfErr.Error() + ")",
+						})
+					}
+					res.Skipped++
+					res.CachedAbstract++
+					continue
+				}
+				// Tải PDF lần 2 thành công: lưu full_text rồi nhúng lại Qdrant ở bước dưới
+				_ = s.repo.UpdateDocumentRAGState(ctx, doc.ID, map[string]interface{}{
+					"full_text": extracted,
+				})
 			}
 		}
 
@@ -288,8 +319,8 @@ func (s *service) SyncProjectReferences(ctx context.Context, userID uint, projec
 	}
 
 	res.Message = fmt.Sprintf(
-		"Đã đồng bộ kho tri thức AI: %d toàn văn PDF, %d từ Abstract, %d giữ nguyên từ bộ nhớ đệm, %d lỗi.",
-		res.FullTextIndexed, res.AbstractFallback, res.Skipped, res.Failed,
+		"Đã đồng bộ kho tri thức AI: +%d toàn văn PDF, +%d từ Abstract, %d giữ bộ nhớ đệm (%d toàn văn PDF, %d chỉ Abstract), %d lỗi.",
+		res.FullTextIndexed, res.AbstractFallback, res.Skipped, res.CachedFullText, res.CachedAbstract, res.Failed,
 	)
 	return res, nil
 }
@@ -303,7 +334,7 @@ func (s *service) requireProjectMember(ctx context.Context, projectID uint, user
 	if !isMember {
 		return nil, &ServiceError{StatusCode: 403, Message: "Bạn không phải thành viên đang hoạt động của dự án này"}
 	}
-	proj, err := s.projectRepo.FindByID(ctx, projectID)
+	proj, err := s.projectRepo.FindByIDForUser(ctx, projectID, userID)
 	if err != nil {
 		return nil, &ServiceError{StatusCode: 404, Message: "Không tìm thấy dự án nghiên cứu", Err: err}
 	}
@@ -564,10 +595,14 @@ func (s *service) SendChat(ctx context.Context, userID uint, req aimodel.SendCha
 		var tasks []airepo.AuthorizedTaskItem
 		var scopeLabel string
 		if effectiveProjectID != nil && proj != nil {
-			isOwner := proj.OwnerID == userID
+			isOwner := proj.IsOwner
 			tasks, _ = s.repo.GetAuthorizedProjectTasks(ctx, *effectiveProjectID, userID, isOwner)
 			if isOwner {
-				scopeLabel = fmt.Sprintf("Dự án %s - Quyền Chủ nhiệm", proj.Code)
+				if proj.IsPrimaryOwner {
+					scopeLabel = fmt.Sprintf("Dự án %s - Quyền Chủ nhiệm chính", proj.Code)
+				} else {
+					scopeLabel = fmt.Sprintf("Dự án %s - Quyền Đồng chủ nhiệm", proj.Code)
+				}
 			} else {
 				scopeLabel = fmt.Sprintf("Dự án %s - Chỉ công việc được giao cho bạn", proj.Code)
 			}

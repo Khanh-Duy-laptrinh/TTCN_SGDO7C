@@ -16,7 +16,7 @@ export const PAPER_STATUS_OPTIONS = [
   { value: "IN_PROGRESS", label: "Đang viết", badgeVariant: "processing" },
   { value: "REVIEW", label: "Chờ duyệt", badgeVariant: "warning" },
   { value: "COMPLETED", label: "Hoàn thành", badgeVariant: "success" },
-  { value: "ARCHIVED", label: "Đã lưu trữ", badgeVariant: "neutral" },
+  { value: "ARCHIVED", label: "Đã ẩn", badgeVariant: "neutral" },
 ];
 
 // --------------------------------------------------------------------------
@@ -225,7 +225,7 @@ export const useManuscriptFeature = (_user, projects, setProjects, showToast) =>
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.message || "Không thể chuyển bản thảo vào kho lưu trữ");
+        throw new Error(data.message || "Không thể đóng & ẩn bản thảo");
       }
       adjustProjectManuscriptCount(projectId, -1);
       window.dispatchEvent(
@@ -233,7 +233,7 @@ export const useManuscriptFeature = (_user, projects, setProjects, showToast) =>
           detail: { projectId: String(projectId), action: "archived", paperId },
         }),
       );
-      showToast(data.message || "Đã chuyển bản thảo vào kho lưu trữ.", "info");
+      showToast(data.message || "Đã đóng & ẩn bản thảo.", "info");
       return true;
     },
     [adjustProjectManuscriptCount, showToast],

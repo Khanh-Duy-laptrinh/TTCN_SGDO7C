@@ -34,8 +34,23 @@ export const EditorToolbar = ({
     }
   };
 
+  // [CƠ CHẾ]: Giữ nguyên focus và vùng chọn ProseMirror khi nhấn nút toolbar
+  // - Cách hoạt động : Chặn mousedown mặc định (trừ thẻ <select> cần mở dropdown)
+  //                    để nút bấm (-Cột/+Cột/Bold/X²...) không làm blur ô bảng đang chọn
+  const handleToolbarMouseDown = (e) => {
+    if (e.target instanceof HTMLElement && e.target.closest("select")) {
+      return;
+    }
+    e.preventDefault();
+  };
+
   return (
-    <div className="editor-toolbar" role="toolbar" aria-label="Công cụ soạn thảo bản thảo">
+    <div
+      className="editor-toolbar"
+      role="toolbar"
+      aria-label="Công cụ soạn thảo bản thảo"
+      onMouseDown={handleToolbarMouseDown}
+    >
       <div className="editor-toolbar-tools">
         {/* Undo / Redo */}
         <button

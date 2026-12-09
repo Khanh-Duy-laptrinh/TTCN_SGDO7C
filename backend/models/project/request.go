@@ -26,3 +26,12 @@ type AddMemberRequest struct {
 	UserID uint   `json:"user_id" binding:"omitempty"`
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Payload cập nhật vai trò thành viên trong dự án (OWNER / MEMBER)
+// - Cách hoạt động : Chỉ Chủ nhiệm chính (Primary Owner) được bổ nhiệm hoặc miễn nhiệm Đồng chủ nhiệm
+// - Lưu ý          : Chỉ chấp nhận giá trị OWNER hoặc MEMBER sau khi chuẩn hóa chữ hoa
+// --------------------------------------------------------------------------
+type UpdateMemberRoleRequest struct {
+	Role string `json:"role" binding:"required"`
+}
+

@@ -295,7 +295,7 @@ func (r *repository) GetAuthorizedProjectTasks(ctx context.Context, projectID ui
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Truy vấn các công việc đang mở của user trên toàn bộ dự án đang tham gia
 // - Cách hoạt động : Chỉ lấy ở dự án ACTIVE mà user là thành viên ACTIVE, đồng thời lọc
-//                    p.owner_id = userID OR EXISTS(task_member tm.user_id = userID)
+//                    Chủ nhiệm chính/Đồng chủ nhiệm (member_role = 'OWNER') OR EXISTS(task_member)
 // - Lưu ý          : Bảo đảm cô lập hoàn toàn công việc của đồng đội ở dự án làm Member
 // --------------------------------------------------------------------------
 func (r *repository) GetAuthorizedGlobalTasks(ctx context.Context, userID uint) ([]AuthorizedTaskItem, error) {
@@ -318,7 +318,7 @@ func (r *repository) GetAuthorizedGlobalTasks(ctx context.Context, userID uint) 
 		Joins("INNER JOIN project p ON p.id = t.project_id").
 		Joins("INNER JOIN project_member pm ON pm.project_id = p.id AND pm.user_id = ? AND pm.status = 'ACTIVE' AND pm.leave_at IS NULL", userID).
 		Where("p.status = 'ACTIVE' AND t.status NOT IN ('DONE', 'CANCELLED')").
-		Where("(p.owner_id = ? OR EXISTS (SELECT 1 FROM task_member tm WHERE tm.task_id = t.id AND tm.user_id = ?))", userID, userID).
+		Where("(p.owner_id = ? OR UPPER(pm.member_role) = 'OWNER' OR EXISTS (SELECT 1 FROM task_member tm WHERE tm.task_id = t.id AND tm.user_id = ?))", userID, userID).
 		Order("t.due_date IS NULL ASC, t.due_date ASC, FIELD(t.priority, 'URGENT', 'HIGH', 'MEDIUM', 'LOW') ASC").
 		Limit(25).
 		Scan(&rows).Error

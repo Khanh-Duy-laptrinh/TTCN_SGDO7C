@@ -6,12 +6,13 @@ package task
 // - Lưu ý          : Dùng UserID để Frontend ánh xạ màu định danh nhất quán
 // --------------------------------------------------------------------------
 type TaskAssigneeResponse struct {
-	UserID     uint   `json:"user_id"`
-	UserName   string `json:"user_name"`
-	Email      string `json:"email"`
-	AvatarURL  string `json:"avatar_url"`
-	IsOwner    bool   `json:"is_owner"`
-	AssignedAt string `json:"assigned_at"`
+	UserID         uint   `json:"user_id"`
+	UserName       string `json:"user_name"`
+	Email          string `json:"email"`
+	AvatarURL      string `json:"avatar_url"`
+	IsOwner        bool   `json:"is_owner"`
+	IsPrimaryOwner bool   `json:"is_primary_owner"`
+	AssignedAt     string `json:"assigned_at"`
 }
 
 // --------------------------------------------------------------------------
@@ -50,17 +51,18 @@ type TaskSubtaskResponse struct {
 // - Lưu ý          : IsCurrentUser hỗ trợ UI phân biệt tin nhắn của chính mình để cho phép xóa
 // --------------------------------------------------------------------------
 type TaskCommentResponse struct {
-	ID            uint   `json:"id"`
-	TaskID        uint   `json:"task_id"`
-	UserID        uint   `json:"user_id"`
-	UserName      string `json:"user_name"`
-	Email         string `json:"email"`
-	AvatarURL     string `json:"avatar_url"`
-	IsOwner       bool   `json:"is_owner"`
-	IsCurrentUser bool   `json:"is_current_user"`
-	CommentType   string `json:"comment_type"`
-	Content       string `json:"content"`
-	CreatedAt     string `json:"created_at"`
+	ID             uint   `json:"id"`
+	TaskID         uint   `json:"task_id"`
+	UserID         uint   `json:"user_id"`
+	UserName       string `json:"user_name"`
+	Email          string `json:"email"`
+	AvatarURL      string `json:"avatar_url"`
+	IsOwner        bool   `json:"is_owner"`
+	IsPrimaryOwner bool   `json:"is_primary_owner"`
+	IsCurrentUser  bool   `json:"is_current_user"`
+	CommentType    string `json:"comment_type"`
+	Content        string `json:"content"`
+	CreatedAt      string `json:"created_at"`
 }
 
 // --------------------------------------------------------------------------

@@ -31,3 +31,22 @@ type ChangePasswordRequest struct {
 	CurrentPassword string `json:"current_password" binding:"required"`
 	NewPassword     string `json:"new_password" binding:"required,min=8,max=128"`
 }
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Payload yêu cầu gửi mã OTP 6 số khôi phục mật khẩu qua Email
+// - Cách hoạt động : Nhận email tài khoản, kiểm tra hợp lệ trước khi sinh OTP
+// - Lưu ý          : Chống dò tài khoản bằng phản hồi trung tính ở Service/Controller
+// --------------------------------------------------------------------------
+type ForgotPasswordRequest struct {
+	Email string `json:"email" binding:"required,email"`
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Payload xác minh OTP 6 số để hệ thống cấp & gửi mật khẩu tạm thời mới
+// - Cách hoạt động : Kiểm tra đủ 6 chữ số OTP kèm email đã yêu cầu khôi phục
+// - Lưu ý          : Khóa OTP sau tối đa 5 lần nhập sai
+// --------------------------------------------------------------------------
+type VerifyResetOTPRequest struct {
+	Email string `json:"email" binding:"required,email"`
+	OTP   string `json:"otp" binding:"required,min=6,max=6"`
+}

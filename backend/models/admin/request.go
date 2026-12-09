@@ -5,9 +5,11 @@ type UpdateUserStatusRequest struct {
 	Status string `json:"status" binding:"required,oneof=ACTIVE SUSPENDED DISABLED active suspended disabled"`
 }
 
-// ResetUserPasswordRequest dùng để Admin cấp lại mật khẩu cho người dùng quên mật khẩu
+// ResetUserPasswordRequest dùng để Admin cấp lại mật khẩu tạm thời & tự động gửi Email thông báo
 type ResetUserPasswordRequest struct {
-	NewPassword string `json:"new_password" binding:"required,min=8,max=128"`
+	NewPassword  string `json:"new_password" binding:"omitempty,min=8,max=128"`
+	AutoGenerate bool   `json:"auto_generate"`
+	SendEmail    *bool  `json:"send_email"`
 }
 
 // TemplateSectionInput mô tả một đề mục chuẩn nằm trong mẫu cấu trúc bài báo
@@ -19,9 +21,10 @@ type TemplateSectionInput struct {
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Payload tạo hoặc cập nhật mẫu bài báo chuẩn (templates) bởi Admin
-// - Cách hoạt động : Nhận thông tin trực quan từ form UI (bố cục, chuẩn trích dẫn, danh sách
-//                    đề mục) để Service đóng gói thành JSON template_config chuẩn xác
-// - Lưu ý          : Bắt buộc có ít nhất 1 đề mục (section)
+//   - Cách hoạt động : Nhận thông tin trực quan từ form UI (bố cục, chuẩn trích dẫn, danh sách
+//     đề mục) để Service đóng gói thành JSON template_config chuẩn xác
+//   - Lưu ý          : Bắt buộc có ít nhất 1 đề mục (section)
+//
 // --------------------------------------------------------------------------
 type UpsertTemplateRequest struct {
 	TemplateName  string                 `json:"template_name" binding:"required,min=2,max=150"`

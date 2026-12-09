@@ -5,6 +5,8 @@ type ProjectResponse struct {
 	Code             string `json:"code"`
 	OwnerID          uint   `json:"owner_id"`
 	IsOwner          bool   `json:"is_owner"`
+	IsPrimaryOwner   bool   `json:"is_primary_owner"`
+	MemberRole       string `json:"member_role"`
 	Name             string `json:"name"`
 	Description      string `json:"description"`
 	Category         string `json:"category"`
@@ -39,17 +41,19 @@ type ProjectListResponse struct {
 }
 
 type ProjectMemberResponse struct {
-	ID        uint   `json:"id"`
-	ProjectID uint   `json:"project_id"`
-	UserID    uint   `json:"user_id"`
-	UserName  string `json:"user_name"`
-	Email     string `json:"email"`
-	AvatarURL string `json:"avatar_url"`
-	RoleName  string `json:"role_name"`
-	IsOwner   bool   `json:"is_owner"`
-	IsCurrent bool   `json:"is_current"`
-	Status    string `json:"status"`
-	JoinedAt  string `json:"joined_at"`
+	ID             uint   `json:"id"`
+	ProjectID      uint   `json:"project_id"`
+	UserID         uint   `json:"user_id"`
+	UserName       string `json:"user_name"`
+	Email          string `json:"email"`
+	AvatarURL      string `json:"avatar_url"`
+	RoleName       string `json:"role_name"`
+	MemberRole     string `json:"member_role"`
+	IsOwner        bool   `json:"is_owner"`
+	IsPrimaryOwner bool   `json:"is_primary_owner"`
+	IsCurrent      bool   `json:"is_current"`
+	Status         string `json:"status"`
+	JoinedAt       string `json:"joined_at"`
 }
 
 // --------------------------------------------------------------------------

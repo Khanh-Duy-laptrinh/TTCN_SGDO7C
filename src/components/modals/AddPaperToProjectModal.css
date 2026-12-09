@@ -414,6 +414,72 @@
   cursor: pointer;
 }
 
-.add-paper-done-btn:hover {
+.add-paper-done-btn:hover:not(:disabled) {
   background: #1e293b;
+}
+
+.add-paper-create-btn:disabled,
+.add-paper-done-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.add-paper-batch-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.add-paper-batch-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eef2ff;
+  color: #4338ca;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.add-paper-batch-preview {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: #1e293b;
+  display: grid;
+  gap: 3px;
+}
+
+.add-paper-batch-preview li {
+  line-height: 1.35;
+}
+
+.add-paper-batch-preview .more-items {
+  list-style: none;
+  margin-left: -16px;
+  color: #64748b;
+  font-style: italic;
+}
+
+.add-paper-partial-pill {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #4f46e5;
+  background: #eef2ff;
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.add-paper-done-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 12px;
+  font-weight: 700;
 }

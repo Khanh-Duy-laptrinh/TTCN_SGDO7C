@@ -1,7 +1,10 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { useApp } from "../../context/AppContext";
-import { API_BASE } from "../../context/features/useProjectFeature";
+import {
+  API_BASE,
+  clearProjectListSession,
+} from "../../context/features/useProjectFeature";
 import {
   buildMemberColorMap,
   getMemberColor,
@@ -17,13 +20,16 @@ const ProjectMemberModal = ({
   project,
   onMemberCountChanged
 }) => {
-  const { showToast, user: currentUser } = useApp();
+  const { showToast, user: currentUser, updateProjectMemberRole } = useApp();
   const navigate = useNavigate();
-  const isProjectOwner = Boolean(
-    project?.isOwner ||
+  const isPrimaryOwner = Boolean(
+    project?.isPrimaryOwner ??
       (project?.ownerId &&
         currentUser?.id &&
         String(project.ownerId) === String(currentUser.id))
+  );
+  const isProjectOwner = Boolean(
+    isPrimaryOwner || project?.isOwner
   );
   const isProjectActive =
     String(project?.status || "ACTIVE").toUpperCase() === "ACTIVE";
@@ -58,6 +64,7 @@ const ProjectMemberModal = ({
   const [isAdding, setIsAdding] = useState(false);
   const [addError, setAddError] = useState(null);
   const [removingId, setRemovingId] = useState(null);
+  const [updatingRoleId, setUpdatingRoleId] = useState(null);
   const onMemberCountChangedRef = useRef(onMemberCountChanged);
   useEffect(() => {
     onMemberCountChangedRef.current = onMemberCountChanged;
@@ -204,9 +211,55 @@ const ProjectMemberModal = ({
     }
   };
 
+  // Bổ nhiệm hoặc hạ quyền Đồng chủ nhiệm (chỉ Chủ nhiệm chính mới có quyền thực hiện)
+  const handleToggleMemberRole = async (member) => {
+    if (!isPrimaryOwner || !isProjectActive) return;
+    const isMemberPrimary = Boolean(
+      member.is_primary_owner ||
+        (project?.ownerId && String(member.user_id) === String(project.ownerId)),
+    );
+    if (isMemberPrimary) {
+      showToast("Không thể thay đổi vai trò của Chủ nhiệm chính.", "error");
+      return;
+    }
+
+    const isCoOwner = Boolean(
+      !isMemberPrimary &&
+        (member.is_owner ||
+          String(member.member_role || "").toUpperCase() === "OWNER"),
+    );
+    const nextRole = isCoOwner ? "MEMBER" : "OWNER";
+    const confirmMsg = isCoOwner
+      ? `Bạn có muốn miễn nhiệm quyền Đồng chủ nhiệm của "${member.user_name}" và đưa về Thành viên thường?`
+      : `Bạn có muốn bổ nhiệm "${member.user_name}" làm Đồng chủ nhiệm đề tài?\n\nĐồng chủ nhiệm có thể mời/xóa thành viên thường, giao việc & duyệt hoàn thành (DONE) trên Kanban và đóng & ẩn bản thảo.`;
+
+    if (!window.confirm(confirmMsg)) {
+      return;
+    }
+
+    try {
+      setUpdatingRoleId(member.user_id);
+      await updateProjectMemberRole(project.id, member.user_id, nextRole);
+      await fetchMembers();
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : "Không thể cập nhật vai trò thành viên.",
+        "error",
+      );
+    } finally {
+      setUpdatingRoleId(null);
+    }
+  };
+
   const handleRemoveMember = async (member) => {
-    if (member.is_owner) {
-      showToast("Không thể xóa chủ nhiệm đề tài khỏi dự án.", "error");
+    const isMemberPrimary = Boolean(
+      member.is_primary_owner ||
+        (project?.ownerId && String(member.user_id) === String(project.ownerId)),
+    );
+    if (isMemberPrimary) {
+      showToast("Không thể xóa chủ nhiệm chính của đề tài khỏi dự án.", "error");
       return;
     }
     const isSelfLeave =
@@ -236,6 +289,8 @@ const ProjectMemberModal = ({
         throw new Error(data.message || "Không thể xóa thành viên khỏi dự án");
       }
       if (isSelfLeave) {
+        clearProjectListSession();
+        window.dispatchEvent(new CustomEvent("openresearch:project-updated"));
         showToast("Bạn đã rời khỏi dự án thành công.", "info");
         onClose();
         navigate("/projects");
@@ -307,7 +362,9 @@ const ProjectMemberModal = ({
                   Mời thành viên tham gia dự án
                 </span>
                 <span className="member-add-help">
-                  Người được mời phải chấp nhận mới được thêm vào dự án
+                  {isPrimaryOwner
+                    ? "Người được mời phải chấp nhận mới vào dự án; có thể bổ nhiệm Đồng chủ nhiệm bên dưới"
+                    : "Đồng chủ nhiệm có thể mời hoặc xóa thành viên thường"}
                 </span>
               </div>
 
@@ -395,7 +452,19 @@ const ProjectMemberModal = ({
     const displayName = getMemberDisplayName(m, memberDisplayNameMap, m.user_name);
     const initial = getMemberInitials(displayName || m.user_name);
     const isCurrent = Boolean(m.is_current) || currentUser?.id === String(m.user_id) || currentUser?.email === m.email;
-    const canRemove = !m.is_owner && (isProjectOwner || isCurrent);
+    const isMemberPrimary = Boolean(
+      m.is_primary_owner ||
+        (project?.ownerId && String(m.user_id) === String(project.ownerId))
+    );
+    const isCoOwner = Boolean(
+      !isMemberPrimary &&
+        (m.is_owner || String(m.member_role || "").toUpperCase() === "OWNER")
+    );
+    const canManageRole = isPrimaryOwner && isProjectActive && !isMemberPrimary;
+    // Thành viên thường & Đồng chủ nhiệm tự rời được; Đồng chủ nhiệm chỉ xóa được Thành viên thường, Chủ nhiệm chính xóa được tất cả trừ mình
+    const canRemove =
+      !isMemberPrimary &&
+      (isCurrent || (isCoOwner ? isPrimaryOwner : isProjectOwner));
     return <div
       key={m.id}
       className="member-row"
@@ -434,9 +503,12 @@ const ProjectMemberModal = ({
                             {isCurrent && <span className="member-you">
                                 Bạn
                               </span>}
-                            {m.is_owner ? <span className="member-owner">
+                            {isMemberPrimary ? <span className="member-owner">
                                 <span className="material-symbols-outlined member-owner-icon">star</span>
-                                Chủ nhiệm đề tài
+                                Chủ nhiệm chính
+                              </span> : isCoOwner ? <span className="member-co-owner">
+                                <span className="material-symbols-outlined member-owner-icon">verified_user</span>
+                                Đồng chủ nhiệm
                               </span> : <span className="member-role">
                                 {m.role_name || "Thành viên"}
                               </span>}
@@ -454,22 +526,72 @@ const ProjectMemberModal = ({
                       {
       /* Actions */
     }
-                      <div>
-                        {m.is_owner ? <span className="member-owner-label">
-                            Người tạo
-                          </span> : canRemove ? <button
-      type="button"
-      onClick={() => handleRemoveMember(m)}
-      disabled={removingId === m.user_id}
-      className="member-remove"
-      title={isCurrent && !isProjectOwner ? "Rời khỏi dự án" : "Xóa thành viên khỏi dự án"}
-    >
-                            {removingId === m.user_id ? <span className="material-symbols-outlined member-remove-loading">
-                                progress_activity
-                              </span> : <span className="material-symbols-outlined">
-                                {isCurrent && !isProjectOwner ? "logout" : "person_remove"}
-                              </span>}
-                          </button> : null}
+                      <div className="member-row-actions">
+                        {isMemberPrimary ? (
+                          <span className="member-owner-label">
+                            Chủ nhiệm chính
+                          </span>
+                        ) : (
+                          <>
+                            {canManageRole && (
+                              <button
+                                type="button"
+                                onClick={() => handleToggleMemberRole(m)}
+                                disabled={
+                                  updatingRoleId === m.user_id ||
+                                  removingId === m.user_id
+                                }
+                                className={`member-role-btn ${isCoOwner ? "is-demote" : "is-promote"}`}
+                                title={
+                                  isCoOwner
+                                    ? "Hạ vai trò về Thành viên thường"
+                                    : "Bổ nhiệm làm Đồng chủ nhiệm đề tài"
+                                }
+                              >
+                                {updatingRoleId === m.user_id ? (
+                                  <span>Đang lưu...</span>
+                                ) : (
+                                  <>
+                                    <span className="material-symbols-outlined">
+                                      {isCoOwner ? "person" : "verified_user"}
+                                    </span>
+                                    <span>
+                                      {isCoOwner
+                                        ? "Hạ về Thành viên"
+                                        : "Bổ nhiệm Đồng CN"}
+                                    </span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                            {canRemove && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveMember(m)}
+                                disabled={
+                                  removingId === m.user_id ||
+                                  updatingRoleId === m.user_id
+                                }
+                                className="member-remove"
+                                title={
+                                  isCurrent
+                                    ? "Rời khỏi dự án"
+                                    : "Xóa thành viên khỏi dự án"
+                                }
+                              >
+                                {removingId === m.user_id ? (
+                                  <span className="material-symbols-outlined member-remove-loading">
+                                    progress_activity
+                                  </span>
+                                ) : (
+                                  <span className="material-symbols-outlined">
+                                    {isCurrent ? "logout" : "person_remove"}
+                                  </span>
+                                )}
+                              </button>
+                            )}
+                          </>
+                        )}
                       </div>
                     </div>;
   })}

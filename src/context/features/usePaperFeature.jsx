@@ -16,9 +16,10 @@ export const usePaperFeature = (setProjects, showToast) => {
   // [CƠ CHẾ]: Lưu bài báo vào danh mục tham khảo của một dự án nghiên cứu
   // - Cách hoạt động : Chuẩn hóa đầy đủ metadata (bao gồm citation_count, oa_status,
   //                    chỉ gửi file_url nếu là URL PDF thật) rồi gọi POST /references
-  // - Lưu ý          : Đồng bộ cache sessionStorage và phát sự kiện cập nhật UI tức thì
+  // - Lưu ý          : Hỗ trợ options.silentToast = true khi lưu hàng loạt nhiều bài báo
   // --------------------------------------------------------------------------
-  const addPaperToProject = async (paperOrId, projectId) => {
+  const addPaperToProject = async (paperOrId, projectId, options = {}) => {
+    const { silentToast = false } = options;
     const paperObj =
       typeof paperOrId === "object" ? paperOrId : getPaperById(paperOrId);
     const paperId = paperObj?.id || paperOrId;
@@ -80,11 +81,13 @@ export const usePaperFeature = (setProjects, showToast) => {
         alreadyExists = Boolean(data.already_exists);
         savedData = data.data || null;
 
-        showToast(
-          data.message ||
-            "Đã lưu bài báo vào danh sách tài liệu tham khảo của dự án thành công!",
-          alreadyExists ? "info" : "success",
-        );
+        if (!silentToast) {
+          showToast(
+            data.message ||
+              "Đã lưu bài báo vào danh sách tài liệu tham khảo của dự án thành công!",
+            alreadyExists ? "info" : "success",
+          );
+        }
 
         if (!alreadyExists) {
           const cachedProject = readCachedProject(projectId);
@@ -125,6 +128,7 @@ export const usePaperFeature = (setProjects, showToast) => {
               projectId: Number(projectId),
               docId: Number(savedData?.research_document_id || 0),
               paperId,
+              alreadyExists,
               savedData,
             },
           }),
@@ -143,10 +147,12 @@ export const usePaperFeature = (setProjects, showToast) => {
         }
       } catch (err) {
         console.error("Lỗi khi gọi API lưu reference:", err);
-        showToast(
-          err.message || "Không thể kết nối máy chủ để lưu bài báo.",
-          "error",
-        );
+        if (!silentToast) {
+          showToast(
+            err.message || "Không thể kết nối máy chủ để lưu bài báo.",
+            "error",
+          );
+        }
         return null;
       }
     }
@@ -166,6 +172,9 @@ export const usePaperFeature = (setProjects, showToast) => {
       }),
     );
 
+    if (savedData && typeof savedData === "object") {
+      return { ...savedData, __alreadyExists: alreadyExists };
+    }
     return savedData;
   };
 

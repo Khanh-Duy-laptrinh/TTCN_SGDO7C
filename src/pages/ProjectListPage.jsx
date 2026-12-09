@@ -39,6 +39,7 @@ const buildQueryKey = (status, category, search, page) =>
 
 const ProjectListPage = () => {
   const {
+    user: currentUser,
     setProjectModalOpen,
     openManuscriptModal,
     updateProject,
@@ -481,7 +482,7 @@ const ProjectListPage = () => {
               onClick={() => handleStatusChange("ARCHIVED")}
               className={`project-status-tab ${filterStatus === "ARCHIVED" ? "active" : ""}`}
             >
-              Lưu trữ ({stats.archived || 0})
+              Đã ẩn ({stats.archived || 0})
             </button>
           </div>
 
@@ -561,17 +562,32 @@ const ProjectListPage = () => {
   }
       {!loading && !error && projectsList.length > 0 && <>
           <div className="project-grid">
-            {projectsList.map((project) => <div key={project.id} className="project-card">
+            {projectsList.map((project) => {
+              const isPrimaryOwner = Boolean(
+                project.isPrimaryOwner ??
+                  (project.ownerId &&
+                    currentUser?.id &&
+                    String(project.ownerId) === String(currentUser.id)),
+              );
+              const roleClass = isPrimaryOwner
+                ? "is-owner"
+                : project.isOwner
+                  ? "is-co-owner"
+                  : "is-member";
+              const roleLabel = isPrimaryOwner
+                ? "Chủ nhiệm chính"
+                : project.isOwner
+                  ? "Đồng chủ nhiệm"
+                  : "Thành viên";
+              return <div key={project.id} className="project-card">
                 <div className="project-card-content">
                   <div className="project-card-header">
                     <div className="project-card-header-left">
                       <span className="project-code-badge">
                         {project.code}
                       </span>
-                      <span
-                        className={`project-role-pill ${project.isOwner ? "is-owner" : "is-member"}`}
-                      >
-                        {project.isOwner ? "Chủ nhiệm" : "Thành viên"}
+                      <span className={`project-role-pill ${roleClass}`}>
+                        {roleLabel}
                       </span>
                     </div>
                     <Badge
@@ -674,7 +690,7 @@ const ProjectListPage = () => {
                     >
                       Xem chi tiết
                     </button>
-                    {project.status === "ARCHIVED" && project.isOwner ? (
+                    {project.status === "ARCHIVED" && isPrimaryOwner ? (
                       <button
                         type="button"
                         onClick={() => handleRestoreProject(project)}
@@ -719,7 +735,8 @@ const ProjectListPage = () => {
                     )}
                   </div>
                 </div>
-              </div>)}
+              </div>;
+            })}
           </div>
 
           {totalPages > 1 && <div className="project-pagination">

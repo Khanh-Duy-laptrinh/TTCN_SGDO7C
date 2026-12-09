@@ -19,14 +19,17 @@ const (
 // - Lưu ý          : Avatar_url dùng *string để khớp cột avatar_url cho phép NULL trong DB
 // --------------------------------------------------------------------------
 type User struct {
-	Id            uint      `json:"id" gorm:"column:id;primaryKey;autoIncrement"`
-	Role_id       uint      `json:"role_id" gorm:"column:role_id;not null;index"`
-	User_name     string    `json:"user_name" gorm:"column:user_name;size:100;not null"`
-	Email         string    `json:"email" gorm:"column:email;size:255;uniqueIndex;not null"`
-	Password_hash string    `json:"-" gorm:"column:password_hash;size:255;not null"`
-	Avatar_url    *string   `json:"avatar_url" gorm:"column:avatar_url;size:255"`
-	Status        string    `json:"status" gorm:"column:status;size:30;not null;default:ACTIVE"`
-	CreatedAt     time.Time `json:"created_at" gorm:"column:created_at;autoCreateTime"`
+	Id                 uint       `json:"id" gorm:"column:id;primaryKey;autoIncrement"`
+	Role_id            uint       `json:"role_id" gorm:"column:role_id;not null;index"`
+	User_name          string     `json:"user_name" gorm:"column:user_name;size:100;not null"`
+	Email              string     `json:"email" gorm:"column:email;size:255;uniqueIndex;not null"`
+	Password_hash      string     `json:"-" gorm:"column:password_hash;size:255;not null"`
+	Avatar_url         *string    `json:"avatar_url" gorm:"column:avatar_url;size:255"`
+	Status             string     `json:"status" gorm:"column:status;size:30;not null;default:ACTIVE"`
+	MustChangePassword bool       `json:"must_change_password" gorm:"column:must_change_password;not null;default:false"`
+	ResetOTPHash       *string    `json:"-" gorm:"column:reset_otp_hash;size:255"`
+	ResetOTPExpiresAt  *time.Time `json:"-" gorm:"column:reset_otp_expires_at"`
+	CreatedAt          time.Time  `json:"created_at" gorm:"column:created_at;autoCreateTime"`
 }
 
 func (User) TableName() string {

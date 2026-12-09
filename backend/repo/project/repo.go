@@ -13,19 +13,22 @@ import (
 )
 
 var (
-	ErrMemberExists       = errors.New("người dùng này đã là thành viên chính thức của dự án")
-	ErrInvitationPending  = errors.New("đã gửi lời mời cho người dùng này, đang chờ phản hồi")
-	ErrInvitationNotFound = errors.New("không tìm thấy lời mời tham gia dự án hoặc lời mời đã được xử lý")
-	ErrCannotRemoveOwner  = errors.New("không thể xóa chủ nhiệm đề tài khỏi dự án")
-	ErrMemberNotFound     = errors.New("thành viên không thuộc dự án hoặc đã rời dự án")
-	ErrProjectNotFound    = errors.New("không tìm thấy dự án nghiên cứu")
+	ErrMemberExists             = errors.New("người dùng này đã là thành viên chính thức của dự án")
+	ErrInvitationPending        = errors.New("đã gửi lời mời cho người dùng này, đang chờ phản hồi")
+	ErrInvitationNotFound       = errors.New("không tìm thấy lời mời tham gia dự án hoặc lời mời đã được xử lý")
+	ErrCannotRemoveOwner        = errors.New("không thể xóa chủ nhiệm chính của đề tài khỏi dự án")
+	ErrCannotDemotePrimaryOwner = errors.New("không thể hạ quyền chủ nhiệm chính; vui lòng chuyển quyền chủ nhiệm chính trước")
+	ErrMemberNotFound           = errors.New("thành viên không thuộc dự án hoặc đã rời dự án")
+	ErrProjectNotFound          = errors.New("không tìm thấy dự án nghiên cứu")
 )
 
 type Repository interface {
 	Create(ctx context.Context, p *projectmodel.Project) error
 	ListByUserID(ctx context.Context, userID uint, status string, category string, search string, page int, limit int) ([]projectmodel.ProjectResponse, int64, error)
 	FindByID(ctx context.Context, projectID uint) (*projectmodel.ProjectResponse, error)
+	FindByIDForUser(ctx context.Context, projectID uint, viewerID uint) (*projectmodel.ProjectResponse, error)
 	CheckUserMembership(ctx context.Context, projectID uint, userID uint) (bool, error)
+	IsUserProjectOwner(ctx context.Context, projectID uint, userID uint) (bool, error)
 	Update(ctx context.Context, projectID uint, updates map[string]interface{}) error
 	CountStatsByUserID(ctx context.Context, userID uint) (total int64, active int64, completed int64, err error)
 	CountStatusBreakdownByUserID(ctx context.Context, userID uint) (total int64, active int64, onHold int64, completed int64, archived int64, err error)
@@ -33,6 +36,7 @@ type Repository interface {
 	ListMembersWithInvited(ctx context.Context, projectID uint) ([]projectmodel.ProjectMemberResponse, error)
 	InviteMember(ctx context.Context, projectID uint, userID uint) error
 	RemoveMember(ctx context.Context, projectID uint, targetUserID uint) error
+	UpdateMemberRole(ctx context.Context, projectID uint, targetUserID uint, role string) error
 	GetMemberDetail(ctx context.Context, projectID uint, userID uint) (*projectmodel.ProjectMemberResponse, error)
 	ListUserInvitations(ctx context.Context, userID uint) ([]projectmodel.ProjectInvitationResponse, error)
 	AcceptInvitation(ctx context.Context, projectID uint, userID uint) error
@@ -53,12 +57,13 @@ func (r *repository) Create(ctx context.Context, p *projectmodel.Project) error 
 			return err
 		}
 
-		// Tự động thêm chủ nhiệm đề tài vào bảng project_member với trạng thái ACTIVE
+		// Tự động thêm chủ nhiệm chính của đề tài vào bảng project_member với trạng thái ACTIVE và vai trò OWNER
 		member := projectmodel.ProjectMember{
-			ProjectID: p.ID,
-			UserID:    p.OwnerID,
-			JoinedAt:  time.Now(),
-			Status:    projectmodel.MemberStatusActive,
+			ProjectID:  p.ID,
+			UserID:     p.OwnerID,
+			JoinedAt:   time.Now(),
+			Status:     projectmodel.MemberStatusActive,
+			MemberRole: projectmodel.MemberRoleOwner,
 		}
 
 		return tx.Create(&member).Error
@@ -66,20 +71,23 @@ func (r *repository) Create(ctx context.Context, p *projectmodel.Project) error 
 }
 
 type projectRow struct {
-	ID               uint      `gorm:"column:id"`
-	OwnerID          uint      `gorm:"column:owner_id"`
-	Name             string    `gorm:"column:name"`
-	Description      string    `gorm:"column:description"`
-	CategoryName     string    `gorm:"column:category_name"`
-	CategoryID       *uint     `gorm:"column:category_id"`
-	Status           string    `gorm:"column:status"`
-	CreatedAt        time.Time `gorm:"column:created_at"`
-	UpdatedAt        time.Time `gorm:"column:updated_at"`
-	MembersCount     int64     `gorm:"column:members_count"`
-	ReferencesCount  int64     `gorm:"column:references_count"`
-	ManuscriptsCount int64     `gorm:"column:manuscripts_count"`
-	TotalTasks       int64     `gorm:"column:total_tasks"`
-	CompletedTasks   int64     `gorm:"column:completed_tasks"`
+	ID                   uint      `gorm:"column:id"`
+	OwnerID              uint      `gorm:"column:owner_id"`
+	ViewerIsPrimaryOwner bool      `gorm:"column:viewer_is_primary_owner"`
+	ViewerIsOwner        bool      `gorm:"column:viewer_is_owner"`
+	ViewerMemberRole     string    `gorm:"column:viewer_member_role"`
+	Name                 string    `gorm:"column:name"`
+	Description          string    `gorm:"column:description"`
+	CategoryName         string    `gorm:"column:category_name"`
+	CategoryID           *uint     `gorm:"column:category_id"`
+	Status               string    `gorm:"column:status"`
+	CreatedAt            time.Time `gorm:"column:created_at"`
+	UpdatedAt            time.Time `gorm:"column:updated_at"`
+	MembersCount         int64     `gorm:"column:members_count"`
+	ReferencesCount      int64     `gorm:"column:references_count"`
+	ManuscriptsCount     int64     `gorm:"column:manuscripts_count"`
+	TotalTasks           int64     `gorm:"column:total_tasks"`
+	CompletedTasks       int64     `gorm:"column:completed_tasks"`
 }
 
 // --------------------------------------------------------------------------
@@ -93,7 +101,7 @@ func normalizeProjectStatus(rawStatus string) (string, string) {
 	case projectmodel.StatusCompleted, "DONE":
 		return projectmodel.StatusCompleted, "Hoàn thành"
 	case projectmodel.StatusArchived:
-		return projectmodel.StatusArchived, "Lưu trữ"
+		return projectmodel.StatusArchived, "Đã ẩn"
 	case projectmodel.StatusOnHold:
 		return projectmodel.StatusOnHold, "Tạm dừng"
 	case projectmodel.StatusActive, "IN_PROGRESS", "PROCESSING", "":
@@ -105,8 +113,9 @@ func normalizeProjectStatus(rawStatus string) (string, string) {
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Chuyển đổi dữ liệu truy vấn SQL sang ProjectResponse chuẩn hóa
-// - Cách hoạt động : Tính % tiến độ từ task DONE, gán quyền IsOwner theo viewerID
-// - Lưu ý          : Dùng chung cho ListByUserID và FindByID để tránh trùng lặp
+// - Cách hoạt động : Tính % tiến độ từ task DONE, gán quyền IsPrimaryOwner, IsOwner
+//                    (bao gồm cả Đồng chủ nhiệm) và MemberRole theo viewerID
+// - Lưu ý          : Dùng chung cho ListByUserID và FindByID/FindByIDForUser
 // --------------------------------------------------------------------------
 func toProjectResponse(row projectRow, viewerID uint) projectmodel.ProjectResponse {
 	status, statusLabel := normalizeProjectStatus(row.Status)
@@ -116,11 +125,24 @@ func toProjectResponse(row projectRow, viewerID uint) projectmodel.ProjectRespon
 		progress = int(row.CompletedTasks * 100 / row.TotalTasks)
 	}
 
+	isPrimaryOwner := viewerID > 0 && (row.ViewerIsPrimaryOwner || row.OwnerID == viewerID)
+	isOwner := viewerID > 0 && (isPrimaryOwner || row.ViewerIsOwner || strings.EqualFold(strings.TrimSpace(row.ViewerMemberRole), projectmodel.MemberRoleOwner))
+	memberRole := ""
+	if viewerID > 0 {
+		if isOwner {
+			memberRole = projectmodel.MemberRoleOwner
+		} else {
+			memberRole = projectmodel.MemberRoleMember
+		}
+	}
+
 	return projectmodel.ProjectResponse{
 		ID:               row.ID,
 		Code:             fmt.Sprintf("PRJ-%03d", row.ID),
 		OwnerID:          row.OwnerID,
-		IsOwner:          viewerID > 0 && row.OwnerID == viewerID,
+		IsOwner:          isOwner,
+		IsPrimaryOwner:   isPrimaryOwner,
+		MemberRole:       memberRole,
 		Name:             row.Name,
 		Description:      row.Description,
 		Category:         row.CategoryName,
@@ -206,6 +228,24 @@ func (r *repository) ListByUserID(ctx context.Context, userID uint, status strin
 		SELECT 
 			p.id,
 			p.owner_id,
+			(p.owner_id = ?) AS viewer_is_primary_owner,
+			(p.owner_id = ? OR EXISTS (
+				SELECT 1 FROM project_member pm_own
+				WHERE pm_own.project_id = p.id
+				  AND pm_own.user_id = ?
+				  AND pm_own.status = 'ACTIVE'
+				  AND pm_own.leave_at IS NULL
+				  AND UPPER(pm_own.member_role) = 'OWNER'
+			)) AS viewer_is_owner,
+			COALESCE((
+				SELECT UPPER(pm_role.member_role)
+				FROM project_member pm_role
+				WHERE pm_role.project_id = p.id
+				  AND pm_role.user_id = ?
+				  AND pm_role.status = 'ACTIVE'
+				  AND pm_role.leave_at IS NULL
+				LIMIT 1
+			), CASE WHEN p.owner_id = ? THEN 'OWNER' ELSE 'MEMBER' END) AS viewer_member_role,
 			p.project_name AS name,
 			COALESCE(p.description, '') AS description,
 			COALESCE(c.category_name, 'Trí tuệ nhân tạo (AI)') AS category_name,
@@ -220,8 +260,10 @@ func (r *repository) ListByUserID(ctx context.Context, userID uint, status strin
 			COALESCE((SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND UPPER(t.status) = 'DONE'), 0) AS completed_tasks
 	` + whereClause + " ORDER BY p.updated_at DESC, p.id DESC LIMIT ? OFFSET ?"
 
-	// Tạo slice tham số mới để tránh ghi đè lên filterArgs
-	queryArgs := append(append([]interface{}{}, filterArgs...), limit, offset)
+	// Tạo slice tham số mới để tránh ghi đè lên filterArgs (5 tham số viewer ở SELECT -> filterArgs -> limit/offset)
+	queryArgs := []interface{}{userID, userID, userID, userID, userID}
+	queryArgs = append(queryArgs, filterArgs...)
+	queryArgs = append(queryArgs, limit, offset)
 	if err := r.db.WithContext(ctx).Raw(query, queryArgs...).Scan(&rows).Error; err != nil {
 		return nil, 0, err
 	}
@@ -234,12 +276,35 @@ func (r *repository) ListByUserID(ctx context.Context, userID uint, status strin
 	return result, filteredCount, nil
 }
 
-func (r *repository) FindByID(ctx context.Context, projectID uint) (*projectmodel.ProjectResponse, error) {
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Truy vấn chi tiết một dự án kèm quyền vai trò của người xem (nếu viewerID > 0)
+// - Cách hoạt động : Dùng chung cho FindByID (viewerID = 0) và FindByIDForUser (viewerID > 0)
+// - Lưu ý          : Trả về gorm.ErrRecordNotFound nếu dự án không tồn tại
+// --------------------------------------------------------------------------
+func (r *repository) findByIDWithViewer(ctx context.Context, projectID uint, viewerID uint) (*projectmodel.ProjectResponse, error) {
 	var row projectRow
 	query := `
 		SELECT 
 			p.id,
 			p.owner_id,
+			(p.owner_id = ?) AS viewer_is_primary_owner,
+			(p.owner_id = ? OR EXISTS (
+				SELECT 1 FROM project_member pm_own
+				WHERE pm_own.project_id = p.id
+				  AND pm_own.user_id = ?
+				  AND pm_own.status = 'ACTIVE'
+				  AND pm_own.leave_at IS NULL
+				  AND UPPER(pm_own.member_role) = 'OWNER'
+			)) AS viewer_is_owner,
+			COALESCE((
+				SELECT UPPER(pm_role.member_role)
+				FROM project_member pm_role
+				WHERE pm_role.project_id = p.id
+				  AND pm_role.user_id = ?
+				  AND pm_role.status = 'ACTIVE'
+				  AND pm_role.leave_at IS NULL
+				LIMIT 1
+			), CASE WHEN p.owner_id = ? THEN 'OWNER' ELSE 'MEMBER' END) AS viewer_member_role,
 			p.project_name AS name,
 			COALESCE(p.description, '') AS description,
 			COALESCE(c.category_name, 'Trí tuệ nhân tạo (AI)') AS category_name,
@@ -257,15 +322,44 @@ func (r *repository) FindByID(ctx context.Context, projectID uint) (*projectmode
 		WHERE p.id = ?
 		LIMIT 1
 	`
-	if err := r.db.WithContext(ctx).Raw(query, projectID).Scan(&row).Error; err != nil {
+	if err := r.db.WithContext(ctx).Raw(query, viewerID, viewerID, viewerID, viewerID, viewerID, projectID).Scan(&row).Error; err != nil {
 		return nil, err
 	}
 	if row.ID == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
 
-	res := toProjectResponse(row, 0)
+	res := toProjectResponse(row, viewerID)
 	return &res, nil
+}
+
+func (r *repository) FindByID(ctx context.Context, projectID uint) (*projectmodel.ProjectResponse, error) {
+	return r.findByIDWithViewer(ctx, projectID, 0)
+}
+
+func (r *repository) FindByIDForUser(ctx context.Context, projectID uint, viewerID uint) (*projectmodel.ProjectResponse, error) {
+	return r.findByIDWithViewer(ctx, projectID, viewerID)
+}
+
+func (r *repository) IsUserProjectOwner(ctx context.Context, projectID uint, userID uint) (bool, error) {
+	var count int64
+	query := `
+		SELECT COUNT(*)
+		FROM project p
+		WHERE p.id = ?
+		  AND (p.owner_id = ? OR EXISTS (
+			  SELECT 1 FROM project_member pm
+			  WHERE pm.project_id = p.id
+			    AND pm.user_id = ?
+			    AND pm.status = 'ACTIVE'
+			    AND pm.leave_at IS NULL
+			    AND UPPER(pm.member_role) = 'OWNER'
+		  ))
+	`
+	if err := r.db.WithContext(ctx).Raw(query, projectID, userID, userID).Scan(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 func (r *repository) CheckUserMembership(ctx context.Context, projectID uint, userID uint) (bool, error) {
@@ -284,22 +378,30 @@ func (r *repository) CheckUserMembership(ctx context.Context, projectID uint, us
 }
 
 // --------------------------------------------------------------------------
-// [CƠ CHẾ]: Đảm bảo người dùng luôn có bản ghi ACTIVE trong project_member trong Transaction
-//   - Cách hoạt động : Nếu đã có bản ghi nhưng từng rời dự án (LEFT) thì khôi phục ACTIVE;
-//     nếu chưa có bản ghi thì chèn mới với trạng thái ACTIVE
+// [CƠ CHẾ]: Đảm bảo người dùng luôn có bản ghi ACTIVE trong project_member với đúng vai trò trong Transaction
+//   - Cách hoạt động : Nếu đã có bản ghi thì cập nhật status = ACTIVE, leave_at = NULL, member_role;
+//     nếu chưa có bản ghi thì chèn mới với trạng thái ACTIVE và vai trò chỉ định
 //   - Lưu ý          : Giữ nguyên joined_at cũ nếu bản ghi đã tồn tại
 //
 // --------------------------------------------------------------------------
-func ensureActiveMemberTx(tx *gorm.DB, projectID uint, userID uint) error {
+func ensureActiveMemberTx(tx *gorm.DB, projectID uint, userID uint, memberRole string) error {
+	cleanRole := strings.ToUpper(strings.TrimSpace(memberRole))
+	if cleanRole != projectmodel.MemberRoleOwner {
+		cleanRole = projectmodel.MemberRoleMember
+	}
+
 	var existing projectmodel.ProjectMember
 	err := tx.Where("project_id = ? AND user_id = ?", projectID, userID).First(&existing).Error
 	if err == nil {
-		if strings.EqualFold(existing.Status, projectmodel.MemberStatusActive) && existing.LeaveAt == nil {
+		if strings.EqualFold(existing.Status, projectmodel.MemberStatusActive) &&
+			existing.LeaveAt == nil &&
+			strings.EqualFold(existing.MemberRole, cleanRole) {
 			return nil
 		}
 		memberUpdates := map[string]interface{}{
-			"status":   projectmodel.MemberStatusActive,
-			"leave_at": nil,
+			"status":      projectmodel.MemberStatusActive,
+			"member_role": cleanRole,
+			"leave_at":    nil,
 		}
 		if existing.JoinedAt.IsZero() {
 			memberUpdates["joined_at"] = time.Now()
@@ -308,10 +410,11 @@ func ensureActiveMemberTx(tx *gorm.DB, projectID uint, userID uint) error {
 	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		newMember := projectmodel.ProjectMember{
-			ProjectID: projectID,
-			UserID:    userID,
-			JoinedAt:  time.Now(),
-			Status:    projectmodel.MemberStatusActive,
+			ProjectID:  projectID,
+			UserID:     userID,
+			JoinedAt:   time.Now(),
+			Status:     projectmodel.MemberStatusActive,
+			MemberRole: cleanRole,
 		}
 		return tx.Create(&newMember).Error
 	}
@@ -367,9 +470,12 @@ func (r *repository) Update(ctx context.Context, projectID uint, updates map[str
 			return err
 		}
 
-		// Giữ nguyên quyền truy cập dự án cho chủ cũ dưới vai trò thành viên ACTIVE
+		// Đồng bộ member_role = OWNER cho chủ nhiệm chính mới và chuyển chủ nhiệm chính cũ về MEMBER
 		if oldOwnerID != newOwnerID {
-			return ensureActiveMemberTx(tx, projectID, oldOwnerID)
+			if err := ensureActiveMemberTx(tx, projectID, newOwnerID, projectmodel.MemberRoleOwner); err != nil {
+				return err
+			}
+			return ensureActiveMemberTx(tx, projectID, oldOwnerID, projectmodel.MemberRoleMember)
 		}
 		return nil
 	})
@@ -412,21 +518,23 @@ func (r *repository) CountStatusBreakdownByUserID(ctx context.Context, userID ui
 }
 
 type memberRow struct {
-	ID        uint      `gorm:"column:id"`
-	ProjectID uint      `gorm:"column:project_id"`
-	UserID    uint      `gorm:"column:user_id"`
-	UserName  string    `gorm:"column:user_name"`
-	Email     string    `gorm:"column:email"`
-	AvatarURL string    `gorm:"column:avatar_url"`
-	RoleName  string    `gorm:"column:role_name"`
-	IsOwner   bool      `gorm:"column:is_owner"`
-	Status    string    `gorm:"column:status"`
-	JoinedAt  time.Time `gorm:"column:joined_at"`
+	ID             uint      `gorm:"column:id"`
+	ProjectID      uint      `gorm:"column:project_id"`
+	UserID         uint      `gorm:"column:user_id"`
+	UserName       string    `gorm:"column:user_name"`
+	Email          string    `gorm:"column:email"`
+	AvatarURL      string    `gorm:"column:avatar_url"`
+	RoleName       string    `gorm:"column:role_name"`
+	MemberRole     string    `gorm:"column:member_role"`
+	IsOwner        bool      `gorm:"column:is_owner"`
+	IsPrimaryOwner bool      `gorm:"column:is_primary_owner"`
+	Status         string    `gorm:"column:status"`
+	JoinedAt       time.Time `gorm:"column:joined_at"`
 }
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Chuyển đổi bản ghi SQL thành viên dự án sang ProjectMemberResponse
-// - Cách hoạt động : Chuẩn hóa status chữ hoa và định dạng ngày tham gia
+// - Cách hoạt động : Chuẩn hóa status/member_role chữ hoa và định dạng ngày tham gia
 // - Lưu ý          : Dùng chung cho ListMembers và GetMemberDetail
 // --------------------------------------------------------------------------
 func toMemberResponse(row memberRow) projectmodel.ProjectMemberResponse {
@@ -440,17 +548,26 @@ func toMemberResponse(row memberRow) projectmodel.ProjectMemberResponse {
 		status = projectmodel.MemberStatusActive
 	}
 
+	memberRole := strings.ToUpper(strings.TrimSpace(row.MemberRole))
+	if row.IsPrimaryOwner || (status == projectmodel.MemberStatusActive && memberRole == projectmodel.MemberRoleOwner) {
+		memberRole = projectmodel.MemberRoleOwner
+	} else {
+		memberRole = projectmodel.MemberRoleMember
+	}
+
 	return projectmodel.ProjectMemberResponse{
-		ID:        row.ID,
-		ProjectID: row.ProjectID,
-		UserID:    row.UserID,
-		UserName:  row.UserName,
-		Email:     row.Email,
-		AvatarURL: row.AvatarURL,
-		RoleName:  row.RoleName,
-		IsOwner:   row.IsOwner,
-		Status:    status,
-		JoinedAt:  joinedStr,
+		ID:             row.ID,
+		ProjectID:      row.ProjectID,
+		UserID:         row.UserID,
+		UserName:       row.UserName,
+		Email:          row.Email,
+		AvatarURL:      row.AvatarURL,
+		RoleName:       row.RoleName,
+		MemberRole:     memberRole,
+		IsOwner:        row.IsOwner || memberRole == projectmodel.MemberRoleOwner,
+		IsPrimaryOwner: row.IsPrimaryOwner,
+		Status:         status,
+		JoinedAt:       joinedStr,
 	}
 }
 
@@ -465,7 +582,13 @@ func (r *repository) listMembersByStatuses(ctx context.Context, projectID uint, 
 			COALESCE(u.email, '') AS email,
 			COALESCE(u.avatar_url, '') AS avatar_url,
 			COALESCE(r.role_name, 'Thành viên') AS role_name,
-			(p.owner_id = pm.user_id) AS is_owner,
+			CASE
+				WHEN p.owner_id = pm.user_id THEN 'OWNER'
+				WHEN UPPER(COALESCE(pm.status, '')) = 'ACTIVE' AND pm.leave_at IS NULL AND UPPER(COALESCE(pm.member_role, 'MEMBER')) = 'OWNER' THEN 'OWNER'
+				ELSE 'MEMBER'
+			END AS member_role,
+			(p.owner_id = pm.user_id OR (UPPER(COALESCE(pm.status, '')) = 'ACTIVE' AND pm.leave_at IS NULL AND UPPER(COALESCE(pm.member_role, 'MEMBER')) = 'OWNER')) AS is_owner,
+			(p.owner_id = pm.user_id) AS is_primary_owner,
 			COALESCE(UPPER(pm.status), 'ACTIVE') AS status,
 			pm.joined_at
 		FROM project_member pm
@@ -473,7 +596,7 @@ func (r *repository) listMembersByStatuses(ctx context.Context, projectID uint, 
 		JOIN project p ON pm.project_id = p.id
 		LEFT JOIN role r ON u.role_id = r.id
 		WHERE pm.project_id = ? AND UPPER(pm.status) IN ? AND pm.leave_at IS NULL
-		ORDER BY is_owner DESC, FIELD(UPPER(pm.status), 'ACTIVE', 'INVITED') ASC, pm.joined_at ASC
+		ORDER BY is_primary_owner DESC, is_owner DESC, FIELD(UPPER(pm.status), 'ACTIVE', 'INVITED') ASC, pm.joined_at ASC
 	`
 	if err := r.db.WithContext(ctx).Raw(query, projectID, statuses).Scan(&rows).Error; err != nil {
 		return nil, err
@@ -519,16 +642,18 @@ func (r *repository) InviteMember(ctx context.Context, projectID uint, userID ui
 		return r.db.WithContext(ctx).Model(&projectmodel.ProjectMember{}).
 			Where("id = ?", existing.ID).
 			Updates(map[string]interface{}{
-				"status":    projectmodel.MemberStatusInvited,
-				"joined_at": time.Now(),
-				"leave_at":  nil,
+				"status":      projectmodel.MemberStatusInvited,
+				"member_role": projectmodel.MemberRoleMember,
+				"joined_at":   time.Now(),
+				"leave_at":    nil,
 			}).Error
 	} else if errors.Is(err, gorm.ErrRecordNotFound) {
 		newMember := projectmodel.ProjectMember{
-			ProjectID: projectID,
-			UserID:    userID,
-			JoinedAt:  time.Now(),
-			Status:    projectmodel.MemberStatusInvited,
+			ProjectID:  projectID,
+			UserID:     userID,
+			JoinedAt:   time.Now(),
+			Status:     projectmodel.MemberStatusInvited,
+			MemberRole: projectmodel.MemberRoleMember,
 		}
 		return r.db.WithContext(ctx).Create(&newMember).Error
 	}
@@ -565,13 +690,14 @@ func (r *repository) RemoveMember(ctx context.Context, projectID uint, targetUse
 			return err
 		}
 
-		// Xóa mềm hoặc thu hồi lời mời về LEFT
+		// Xóa mềm hoặc thu hồi lời mời về LEFT đồng thời reset member_role về MEMBER
 		now := time.Now()
 		if err := tx.Model(&projectmodel.ProjectMember{}).
 			Where("id = ?", existing.ID).
 			Updates(map[string]interface{}{
-				"status":   projectmodel.MemberStatusLeft,
-				"leave_at": &now,
+				"status":      projectmodel.MemberStatusLeft,
+				"member_role": projectmodel.MemberRoleMember,
+				"leave_at":    &now,
 			}).Error; err != nil {
 			return err
 		}
@@ -613,6 +739,47 @@ func (r *repository) RemoveMember(ctx context.Context, projectID uint, targetUse
 	})
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Cập nhật vai trò nội bộ dự án (OWNER / MEMBER) cho thành viên ACTIVE
+// - Cách hoạt động : Kiểm tra dự án tồn tại, khóa hạ quyền Chủ nhiệm chính (project.owner_id),
+//                    xác minh người nhận đang là thành viên ACTIVE trước khi đổi member_role
+// - Lưu ý          : Bọc Transaction bảo đảm nhất quán dữ liệu giữa project và project_member
+// --------------------------------------------------------------------------
+func (r *repository) UpdateMemberRole(ctx context.Context, projectID uint, targetUserID uint, role string) error {
+	cleanRole := strings.ToUpper(strings.TrimSpace(role))
+	if cleanRole != projectmodel.MemberRoleOwner {
+		cleanRole = projectmodel.MemberRoleMember
+	}
+
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var ownerID uint
+		if err := tx.Table("project").
+			Select("owner_id").Where("id = ?", projectID).
+			Take(&ownerID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrProjectNotFound
+			}
+			return err
+		}
+		if ownerID == targetUserID && cleanRole != projectmodel.MemberRoleOwner {
+			return ErrCannotDemotePrimaryOwner
+		}
+
+		var existing projectmodel.ProjectMember
+		if err := tx.Where("project_id = ? AND user_id = ? AND UPPER(status) = ? AND leave_at IS NULL", projectID, targetUserID, projectmodel.MemberStatusActive).
+			First(&existing).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrMemberNotFound
+			}
+			return err
+		}
+
+		return tx.Model(&projectmodel.ProjectMember{}).
+			Where("id = ?", existing.ID).
+			Update("member_role", cleanRole).Error
+	})
+}
+
 func (r *repository) GetMemberDetail(ctx context.Context, projectID uint, userID uint) (*projectmodel.ProjectMemberResponse, error) {
 	var row memberRow
 	query := `
@@ -624,7 +791,13 @@ func (r *repository) GetMemberDetail(ctx context.Context, projectID uint, userID
 			COALESCE(u.email, '') AS email,
 			COALESCE(u.avatar_url, '') AS avatar_url,
 			COALESCE(r.role_name, 'Thành viên') AS role_name,
-			(p.owner_id = pm.user_id) AS is_owner,
+			CASE
+				WHEN p.owner_id = pm.user_id THEN 'OWNER'
+				WHEN UPPER(COALESCE(pm.status, '')) = 'ACTIVE' AND pm.leave_at IS NULL AND UPPER(COALESCE(pm.member_role, 'MEMBER')) = 'OWNER' THEN 'OWNER'
+				ELSE 'MEMBER'
+			END AS member_role,
+			(p.owner_id = pm.user_id OR (UPPER(COALESCE(pm.status, '')) = 'ACTIVE' AND pm.leave_at IS NULL AND UPPER(COALESCE(pm.member_role, 'MEMBER')) = 'OWNER')) AS is_owner,
+			(p.owner_id = pm.user_id) AS is_primary_owner,
 			COALESCE(UPPER(pm.status), 'ACTIVE') AS status,
 			pm.joined_at
 		FROM project_member pm
@@ -728,9 +901,10 @@ func (r *repository) AcceptInvitation(ctx context.Context, projectID uint, userI
 		res := tx.Model(&projectmodel.ProjectMember{}).
 			Where("project_id = ? AND user_id = ? AND UPPER(status) = ? AND leave_at IS NULL", projectID, userID, projectmodel.MemberStatusInvited).
 			Updates(map[string]interface{}{
-				"status":    projectmodel.MemberStatusActive,
-				"joined_at": time.Now(),
-				"leave_at":  nil,
+				"status":      projectmodel.MemberStatusActive,
+				"member_role": projectmodel.MemberRoleMember,
+				"joined_at":   time.Now(),
+				"leave_at":    nil,
 			})
 		if res.Error != nil {
 			return res.Error

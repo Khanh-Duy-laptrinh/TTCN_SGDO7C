@@ -22,7 +22,13 @@ const getPasswordStrength = (pwd) => {
 };
 
 const LoginPage = () => {
-  const { login, register, showToast } = useApp();
+  const {
+    login,
+    register,
+    requestForgotPasswordOTP,
+    confirmForgotPasswordOTP,
+    showToast,
+  } = useApp();
   const navigate = useNavigate();
   const location = useLocation();
   const [authMode, setAuthMode] = useState(
@@ -37,6 +43,11 @@ const LoginPage = () => {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
   const [forgotModalOpen, setForgotModalOpen] = useState(false);
+  const [forgotStep, setForgotStep] = useState("request"); // "request" | "verify" | "done"
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotOtp, setForgotOtp] = useState("");
+  const [forgotBusy, setForgotBusy] = useState(false);
+  const [forgotError, setForgotError] = useState("");
 
   // Đồng bộ tab khi URL thay đổi giữa /login và /register
   useEffect(() => {
@@ -54,6 +65,57 @@ const LoginPage = () => {
   };
 
   const passwordStrength = authMode === "register" ? getPasswordStrength(password) : null;
+
+  const openForgotDialog = () => {
+    setForgotEmail(email.trim());
+    setForgotOtp("");
+    setForgotError("");
+    setForgotStep("request");
+    setForgotModalOpen(true);
+  };
+
+  const handleRequestOtpSubmit = async (e) => {
+    e.preventDefault();
+    const clean = forgotEmail.trim();
+    if (!clean) {
+      setForgotError("Vui lòng nhập email bạn đã dùng để đăng ký tài khoản.");
+      return;
+    }
+    setForgotError("");
+    setForgotBusy(true);
+    try {
+      await requestForgotPasswordOTP(clean);
+      setForgotStep("verify");
+      setForgotOtp("");
+    } catch (err) {
+      setForgotError(
+        err instanceof Error ? err.message : "Không thể gửi mã OTP lúc này.",
+      );
+    } finally {
+      setForgotBusy(false);
+    }
+  };
+
+  const handleVerifyOtpSubmit = async (e) => {
+    e.preventDefault();
+    const cleanOtp = forgotOtp.replace(/\D/g, "").slice(0, 6);
+    if (cleanOtp.length !== 6) {
+      setForgotError("Vui lòng nhập đủ 6 chữ số OTP nhận được trong email.");
+      return;
+    }
+    setForgotError("");
+    setForgotBusy(true);
+    try {
+      await confirmForgotPasswordOTP(forgotEmail.trim(), cleanOtp);
+      setForgotStep("done");
+    } catch (err) {
+      setForgotError(
+        err instanceof Error ? err.message : "Mã OTP không chính xác hoặc đã hết hạn.",
+      );
+    } finally {
+      setForgotBusy(false);
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -346,7 +408,7 @@ const LoginPage = () => {
                 </label>
                 <button
                   type="button"
-                  onClick={() => setForgotModalOpen(true)}
+                  onClick={openForgotDialog}
                   className="login-forgot-button"
                 >
                   Quên mật khẩu?
@@ -399,41 +461,176 @@ const LoginPage = () => {
           role="dialog"
           aria-modal="true"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setForgotModalOpen(false);
+            if (e.target === e.currentTarget && !forgotBusy) {
+              setForgotModalOpen(false);
+            }
           }}
         >
           <div className="login-forgot-card">
             <div className="login-forgot-head">
               <div className="login-forgot-icon">
-                <span className="material-symbols-outlined">support_agent</span>
+                <span className="material-symbols-outlined">
+                  {forgotStep === "done"
+                    ? "mark_email_read"
+                    : forgotStep === "verify"
+                      ? "pin"
+                      : "lock_reset"}
+                </span>
               </div>
-              <h3>Hướng dẫn cấp lại mật khẩu</h3>
+              <div>
+                <h3>
+                  {forgotStep === "request"
+                    ? "Khôi phục mật khẩu qua Email OTP"
+                    : forgotStep === "verify"
+                      ? "Nhập mã OTP xác nhận (6 chữ số)"
+                      : "Đã gửi mật khẩu tạm thời qua Email"}
+                </h3>
+                <p className="login-forgot-sub">
+                  Hệ thống gửi OTP xác minh trước khi cấp mật khẩu tạm để bảo vệ tài khoản của bạn.
+                </p>
+              </div>
             </div>
-            <p className="login-forgot-body">
-              Để đảm bảo an toàn dữ liệu nghiên cứu nội bộ tại Trường Đại học
-              Công nghệ Sài Gòn (STU), việc đặt lại mật khẩu được thực hiện qua
-              Quản trị viên hệ thống.
-            </p>
-            <ul className="login-forgot-steps">
-              <li>Chuẩn bị email học thuật bạn đã dùng để đăng ký tài khoản.</li>
-              <li>
-                Liên hệ Quản trị viên hệ thống để xác minh và nhận mật khẩu cấp
-                lại mới.
-              </li>
-              <li>
-                Sau khi đăng nhập, hãy vào mục <strong>Hồ sơ cá nhân</strong> ở
-                góc dưới thanh bên trái để tự đổi mật khẩu riêng.
-              </li>
-            </ul>
-            <div className="login-forgot-footer">
-              <button
-                type="button"
-                onClick={() => setForgotModalOpen(false)}
-                className="login-submit-button"
-              >
-                Đã hiểu
-              </button>
-            </div>
+
+            {forgotError && (
+              <div className="login-inline-error" style={{ marginBottom: "0.75rem" }} role="alert">
+                <span className="material-symbols-outlined" style={{ fontSize: "16px" }}>
+                  error
+                </span>
+                <span>{forgotError}</span>
+              </div>
+            )}
+
+            {forgotStep === "request" && (
+              <form onSubmit={handleRequestOtpSubmit} className="login-form">
+                <p className="login-forgot-body" style={{ marginBottom: 0 }}>
+                  Nhập email học thuật bạn đã đăng ký. Hệ thống sẽ gửi mã OTP gồm 6 chữ số (hiệu lực 10 phút) tới hộp thư của bạn.
+                </p>
+                <div>
+                  <label className="login-field-label" htmlFor="forgot-email-input">
+                    Email tài khoản <span className="login-required">*</span>
+                  </label>
+                  <div className="login-input-shell">
+                    <div className="login-input-icon">
+                      <span className="material-symbols-outlined">mail</span>
+                    </div>
+                    <input
+                      id="forgot-email-input"
+                      type="email"
+                      required
+                      value={forgotEmail}
+                      onChange={(e) => {
+                        setForgotEmail(e.target.value);
+                        if (forgotError) setForgotError("");
+                      }}
+                      placeholder="ví dụ: nguyen.van.a@stu.edu.vn"
+                      className="login-input"
+                    />
+                  </div>
+                </div>
+                <div className="login-forgot-actions">
+                  <button
+                    type="button"
+                    disabled={forgotBusy}
+                    onClick={() => setForgotModalOpen(false)}
+                    className="login-forgot-cancel-btn"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={forgotBusy}
+                    className="login-submit-button"
+                  >
+                    {forgotBusy ? "Đang gửi OTP..." : "Gửi mã OTP qua Email"}
+                  </button>
+                </div>
+                <p className="login-forgot-fallback-hint">
+                  Trường hợp máy chủ nội bộ chưa bật gửi Email (SMTP), vui lòng liên hệ Quản trị viên để được cấp lại mật khẩu trực tiếp.
+                </p>
+              </form>
+            )}
+
+            {forgotStep === "verify" && (
+              <form onSubmit={handleVerifyOtpSubmit} className="login-form">
+                <div className="login-forgot-info-box">
+                  Mã OTP 6 chữ số đã được gửi tới <strong>{forgotEmail}</strong>. Vui lòng kiểm tra Hộp thư đến (hoặc mục Spam).
+                </div>
+                <div>
+                  <label className="login-field-label" htmlFor="forgot-otp-input">
+                    Mã OTP 6 chữ số <span className="login-required">*</span>
+                  </label>
+                  <input
+                    id="forgot-otp-input"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    value={forgotOtp}
+                    onChange={(e) => {
+                      setForgotOtp(e.target.value.replace(/\D/g, "").slice(0, 6));
+                      if (forgotError) setForgotError("");
+                    }}
+                    placeholder="••••••"
+                    className="login-otp-input"
+                  />
+                </div>
+                <div className="login-forgot-links-row">
+                  <button
+                    type="button"
+                    disabled={forgotBusy}
+                    onClick={() => {
+                      setForgotStep("request");
+                      setForgotError("");
+                    }}
+                    className="login-forgot-button"
+                  >
+                    Đổi email / Gửi lại OTP
+                  </button>
+                </div>
+                <div className="login-forgot-actions">
+                  <button
+                    type="button"
+                    disabled={forgotBusy}
+                    onClick={() => setForgotModalOpen(false)}
+                    className="login-forgot-cancel-btn"
+                  >
+                    Đóng
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={forgotBusy}
+                    className="login-submit-button"
+                  >
+                    {forgotBusy ? "Đang xác minh..." : "Xác nhận OTP & Nhận mật khẩu tạm"}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {forgotStep === "done" && (
+              <div className="login-form">
+                <div className="login-forgot-success-box">
+                  Mật khẩu tạm thời mới đã được gửi tự động vào hộp thư{" "}
+                  <strong>{forgotEmail}</strong>.
+                </div>
+                <p className="login-forgot-body" style={{ marginBottom: 0 }}>
+                  Hãy mở email để lấy mật khẩu tạm thời và đăng nhập lại. Ngay sau khi đăng nhập thành công, hệ thống sẽ yêu cầu bạn tự thiết lập mật khẩu cá nhân mới.
+                </p>
+                <div className="login-forgot-actions">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmail(forgotEmail.trim());
+                      setPassword("");
+                      setForgotModalOpen(false);
+                    }}
+                    className="login-submit-button"
+                  >
+                    Quay lại đăng nhập ngay
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

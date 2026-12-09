@@ -16,6 +16,9 @@ const (
 	MemberStatusInvited = "INVITED"
 	MemberStatusActive  = "ACTIVE"
 	MemberStatusLeft    = "LEFT"
+
+	MemberRoleOwner  = "OWNER"
+	MemberRoleMember = "MEMBER"
 )
 
 // --------------------------------------------------------------------------
@@ -41,15 +44,17 @@ func (Project) TableName() string {
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Thực thể ánh xạ bảng project_member trong MySQL
 // - Cách hoạt động : Quản lý thành viên dự án theo cơ chế xóa mềm (LEFT + leave_at)
+//                    và phân vai trò nội bộ dự án (OWNER / MEMBER) qua cột member_role
 // - Lưu ý          : Cặp (project_id, user_id) có ràng buộc UNIQUE trong DB
 // --------------------------------------------------------------------------
 type ProjectMember struct {
-	ID        uint       `json:"id" gorm:"primaryKey"`
-	ProjectID uint       `json:"project_id" gorm:"column:project_id;not null;index"`
-	UserID    uint       `json:"user_id" gorm:"column:user_id;not null;index"`
-	JoinedAt  time.Time  `json:"joined_at" gorm:"column:joined_at;autoCreateTime"`
-	Status    string     `json:"status" gorm:"column:status;size:50"`
-	LeaveAt   *time.Time `json:"leave_at" gorm:"column:leave_at"`
+	ID         uint       `json:"id" gorm:"column:id;primaryKey;autoIncrement"`
+	ProjectID  uint       `json:"project_id" gorm:"column:project_id;not null;index"`
+	UserID     uint       `json:"user_id" gorm:"column:user_id;not null;index"`
+	JoinedAt   time.Time  `json:"joined_at" gorm:"column:joined_at;autoCreateTime"`
+	Status     string     `json:"status" gorm:"column:status;size:30;not null;default:INVITED"`
+	MemberRole string     `json:"member_role" gorm:"column:member_role;size:20;not null;default:MEMBER"`
+	LeaveAt    *time.Time `json:"leave_at" gorm:"column:leave_at"`
 }
 
 func (ProjectMember) TableName() string {

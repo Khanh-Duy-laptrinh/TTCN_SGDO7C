@@ -46,13 +46,14 @@ func NewRepository(db *gorm.DB) Repository {
 }
 
 type assigneeRow struct {
-	TaskID     uint      `gorm:"column:task_id"`
-	UserID     uint      `gorm:"column:user_id"`
-	UserName   string    `gorm:"column:user_name"`
-	Email      string    `gorm:"column:email"`
-	AvatarURL  string    `gorm:"column:avatar_url"`
-	IsOwner    bool      `gorm:"column:is_owner"`
-	AssignedAt time.Time `gorm:"column:assigned_at"`
+	TaskID         uint      `gorm:"column:task_id"`
+	UserID         uint      `gorm:"column:user_id"`
+	UserName       string    `gorm:"column:user_name"`
+	Email          string    `gorm:"column:email"`
+	AvatarURL      string    `gorm:"column:avatar_url"`
+	IsOwner        bool      `gorm:"column:is_owner"`
+	IsPrimaryOwner bool      `gorm:"column:is_primary_owner"`
+	AssignedAt     time.Time `gorm:"column:assigned_at"`
 }
 
 type subtaskRow struct {
@@ -72,16 +73,17 @@ type commentCountRow struct {
 }
 
 type commentDetailRow struct {
-	ID          uint      `gorm:"column:id"`
-	TaskID      uint      `gorm:"column:task_id"`
-	UserID      uint      `gorm:"column:user_id"`
-	UserName    string    `gorm:"column:user_name"`
-	Email       string    `gorm:"column:email"`
-	AvatarURL   string    `gorm:"column:avatar_url"`
-	IsOwner     bool      `gorm:"column:is_owner"`
-	CommentType string    `gorm:"column:comment_type"`
-	Content     string    `gorm:"column:content"`
-	CreatedAt   time.Time `gorm:"column:created_at"`
+	ID             uint      `gorm:"column:id"`
+	TaskID         uint      `gorm:"column:task_id"`
+	UserID         uint      `gorm:"column:user_id"`
+	UserName       string    `gorm:"column:user_name"`
+	Email          string    `gorm:"column:email"`
+	AvatarURL      string    `gorm:"column:avatar_url"`
+	IsOwner        bool      `gorm:"column:is_owner"`
+	IsPrimaryOwner bool      `gorm:"column:is_primary_owner"`
+	CommentType    string    `gorm:"column:comment_type"`
+	Content        string    `gorm:"column:content"`
+	CreatedAt      time.Time `gorm:"column:created_at"`
 }
 
 func taskTypeLabel(taskType string) string {
@@ -235,14 +237,22 @@ func (r *repository) hydrateTasks(ctx context.Context, tasks []taskmodel.Task, v
 			COALESCE(u.user_name, 'Thành viên') AS user_name,
 			COALESCE(u.email, '') AS email,
 			COALESCE(u.avatar_url, '') AS avatar_url,
-			(p.owner_id = tm.user_id) AS is_owner,
+			(p.owner_id = tm.user_id) AS is_primary_owner,
+			(p.owner_id = tm.user_id OR EXISTS (
+				SELECT 1 FROM project_member pm_own
+				WHERE pm_own.project_id = p.id
+				  AND pm_own.user_id = tm.user_id
+				  AND pm_own.status = 'ACTIVE'
+				  AND pm_own.leave_at IS NULL
+				  AND UPPER(pm_own.member_role) = 'OWNER'
+			)) AS is_owner,
 			tm.assigned_at
 		FROM task_member tm
 		JOIN task t ON t.id = tm.task_id
 		JOIN project p ON p.id = t.project_id
 		JOIN user_account u ON u.id = tm.user_id
 		WHERE tm.task_id IN ?
-		ORDER BY is_owner DESC, tm.assigned_at ASC
+		ORDER BY is_primary_owner DESC, is_owner DESC, tm.assigned_at ASC
 	`
 	if err := r.db.WithContext(ctx).Raw(assigneeQuery, taskIDs).Scan(&assigneeRows).Error; err != nil {
 		return nil, err
@@ -254,12 +264,13 @@ func (r *repository) hydrateTasks(ctx context.Context, tasks []taskmodel.Task, v
 			assignedStr = row.AssignedAt.Format("2006-01-02 15:04")
 		}
 		assigneeMap[row.TaskID] = append(assigneeMap[row.TaskID], taskmodel.TaskAssigneeResponse{
-			UserID:     row.UserID,
-			UserName:   row.UserName,
-			Email:      row.Email,
-			AvatarURL:  row.AvatarURL,
-			IsOwner:    row.IsOwner,
-			AssignedAt: assignedStr,
+			UserID:         row.UserID,
+			UserName:       row.UserName,
+			Email:          row.Email,
+			AvatarURL:      row.AvatarURL,
+			IsOwner:        row.IsOwner,
+			IsPrimaryOwner: row.IsPrimaryOwner,
+			AssignedAt:     assignedStr,
 		})
 	}
 
@@ -746,7 +757,15 @@ func (r *repository) ListCommentsByTask(ctx context.Context, projectID uint, tas
 			COALESCE(u.user_name, 'Thành viên') AS user_name,
 			COALESCE(u.email, '') AS email,
 			COALESCE(u.avatar_url, '') AS avatar_url,
-			(p.owner_id = tc.user_id) AS is_owner,
+			(p.owner_id = tc.user_id) AS is_primary_owner,
+			(p.owner_id = tc.user_id OR EXISTS (
+				SELECT 1 FROM project_member pm_own
+				WHERE pm_own.project_id = p.id
+				  AND pm_own.user_id = tc.user_id
+				  AND pm_own.status = 'ACTIVE'
+				  AND pm_own.leave_at IS NULL
+				  AND UPPER(pm_own.member_role) = 'OWNER'
+			)) AS is_owner,
 			UPPER(COALESCE(tc.comment_type, 'USER')) AS comment_type,
 			tc.content,
 			tc.created_at
@@ -764,17 +783,18 @@ func (r *repository) ListCommentsByTask(ctx context.Context, projectID uint, tas
 	result := make([]taskmodel.TaskCommentResponse, 0, len(rows))
 	for _, row := range rows {
 		result = append(result, taskmodel.TaskCommentResponse{
-			ID:            row.ID,
-			TaskID:        row.TaskID,
-			UserID:        row.UserID,
-			UserName:      row.UserName,
-			Email:         row.Email,
-			AvatarURL:     row.AvatarURL,
-			IsOwner:       row.IsOwner,
-			IsCurrentUser: viewerID > 0 && row.UserID == viewerID,
-			CommentType:   row.CommentType,
-			Content:       row.Content,
-			CreatedAt:     row.CreatedAt.Format("2006-01-02 15:04"),
+			ID:             row.ID,
+			TaskID:         row.TaskID,
+			UserID:         row.UserID,
+			UserName:       row.UserName,
+			Email:          row.Email,
+			AvatarURL:      row.AvatarURL,
+			IsOwner:        row.IsOwner,
+			IsPrimaryOwner: row.IsPrimaryOwner,
+			IsCurrentUser:  viewerID > 0 && row.UserID == viewerID,
+			CommentType:    row.CommentType,
+			Content:        row.Content,
+			CreatedAt:      row.CreatedAt.Format("2006-01-02 15:04"),
 		})
 	}
 	return result, nil

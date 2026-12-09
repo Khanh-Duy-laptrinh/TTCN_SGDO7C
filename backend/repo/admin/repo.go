@@ -46,10 +46,11 @@ func NewRepository(db *gorm.DB) Repository {
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Truy vấn thống kê tổng hợp ẩn danh cấp toàn hệ thống cho Admin
-// - Cách hoạt động : Chỉ thực hiện các câu đếm COUNT(*)/SUM(...) trên user_account,
-//                    category, templates, research_document và project; tuyệt đối không
-//                    đọc nội dung chi tiết dự án hay bản thảo của người dùng
-// - Lưu ý          : An toàn kể cả khi các bảng còn trống (COALESCE về 0)
+//   - Cách hoạt động : Chỉ thực hiện các câu đếm COUNT(*)/SUM(...) trên user_account,
+//     category, templates, research_document và project; tuyệt đối không
+//     đọc nội dung chi tiết dự án hay bản thảo của người dùng
+//   - Lưu ý          : An toàn kể cả khi các bảng còn trống (COALESCE về 0)
+//
 // --------------------------------------------------------------------------
 func (r *repository) GetOverview(ctx context.Context) (*adminmodel.AdminOverviewResponse, error) {
 	type userAggRow struct {
@@ -158,14 +159,15 @@ func (r *repository) ListUsers(ctx context.Context, search string, status string
 	}
 
 	type userRow struct {
-		ID        uint      `gorm:"column:id"`
-		UserName  string    `gorm:"column:user_name"`
-		Email     string    `gorm:"column:email"`
-		RoleID    uint      `gorm:"column:role_id"`
-		RoleName  string    `gorm:"column:role_name"`
-		AvatarURL string    `gorm:"column:avatar_url"`
-		Status    string    `gorm:"column:status"`
-		CreatedAt time.Time `gorm:"column:created_at"`
+		ID                 uint      `gorm:"column:id"`
+		UserName           string    `gorm:"column:user_name"`
+		Email              string    `gorm:"column:email"`
+		RoleID             uint      `gorm:"column:role_id"`
+		RoleName           string    `gorm:"column:role_name"`
+		AvatarURL          string    `gorm:"column:avatar_url"`
+		Status             string    `gorm:"column:status"`
+		MustChangePassword bool      `gorm:"column:must_change_password"`
+		CreatedAt          time.Time `gorm:"column:created_at"`
 	}
 
 	var rows []userRow
@@ -178,6 +180,7 @@ func (r *repository) ListUsers(ctx context.Context, search string, status string
 			COALESCE(r.role_name, 'Researcher') AS role_name,
 			COALESCE(ua.avatar_url, '') AS avatar_url,
 			COALESCE(UPPER(ua.status), 'ACTIVE') AS status,
+			COALESCE(ua.must_change_password, 0) AS must_change_password,
 			ua.created_at
 	` + where + " ORDER BY ua.created_at DESC, ua.id DESC LIMIT ? OFFSET ?"
 
@@ -193,14 +196,15 @@ func (r *repository) ListUsers(ctx context.Context, search string, status string
 			createdStr = row.CreatedAt.Format("2006-01-02")
 		}
 		items = append(items, adminmodel.AdminUserItem{
-			ID:        row.ID,
-			UserName:  row.UserName,
-			Email:     row.Email,
-			RoleID:    row.RoleID,
-			RoleName:  row.RoleName,
-			AvatarURL: row.AvatarURL,
-			Status:    row.Status,
-			CreatedAt: createdStr,
+			ID:                 row.ID,
+			UserName:           row.UserName,
+			Email:              row.Email,
+			RoleID:             row.RoleID,
+			RoleName:           row.RoleName,
+			AvatarURL:          row.AvatarURL,
+			Status:             row.Status,
+			MustChangePassword: row.MustChangePassword,
+			CreatedAt:          createdStr,
 		})
 	}
 	return items, total, nil
@@ -312,9 +316,10 @@ func (r *repository) UpdateTemplate(ctx context.Context, id uint, updates map[st
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Xóa mẫu bản thảo an toàn trong Transaction
-// - Cách hoạt động : Gỡ liên kết template_id = NULL ở paper và research_document trước,
-//                    sau đó xóa bản ghi trong templates (không ảnh hưởng nội dung bản thảo)
-// - Lưu ý          : Nội dung bài viết đã lưu snapshot độc lập trong bảng version
+//   - Cách hoạt động : Gỡ liên kết template_id = NULL ở paper và research_document trước,
+//     sau đó xóa bản ghi trong templates (không ảnh hưởng nội dung bản thảo)
+//   - Lưu ý          : Nội dung bài viết đã lưu snapshot độc lập trong bảng version
+//
 // --------------------------------------------------------------------------
 func (r *repository) DeleteTemplateSafe(ctx context.Context, id uint) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

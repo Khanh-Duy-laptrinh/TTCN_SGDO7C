@@ -263,6 +263,7 @@ function normalizeDocumentRecord(item = {}) {
     documentUrl,
     pdfUrl,
     hasPdf: Boolean(pdfUrl),
+    hasFullText: Boolean(item.has_full_text ?? item.hasFullText),
     processingStatus: String(
       item.processing_status || item.processingStatus || "PENDING",
     )

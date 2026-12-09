@@ -511,7 +511,7 @@ export const ProjectTaskKanban = ({
                   />
                   <span>
                     {getMemberDisplayName(m, memberDisplayNameMap)}
-                    {m.is_owner ? " (CN)" : ""}
+                    {m.is_primary_owner ? " (CN)" : m.is_owner ? " (ĐCN)" : ""}
                   </span>
                   <span className="kanban-member-stat">
                     {m.done}/{m.total}

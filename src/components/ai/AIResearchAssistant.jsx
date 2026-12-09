@@ -105,6 +105,7 @@ const AIResearchAssistant = () => {
     aiMode,
     setAiMode,
     aiStatus,
+    fetchAiStatus,
     aiSessions,
     activeSessionId,
     loadingSessions,
@@ -131,9 +132,10 @@ const AIResearchAssistant = () => {
 
   useEffect(() => {
     if (isAiOpen) {
+      fetchAiStatus?.();
       messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [aiMessages, isAiOpen, isAiThinking]);
+  }, [aiMessages, isAiOpen, isAiThinking, fetchAiStatus]);
 
   const handleSubmit = (e) => {
     e.preventDefault();

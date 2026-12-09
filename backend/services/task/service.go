@@ -57,7 +57,7 @@ func NewService(taskRepo taskrepo.Repository, projectRepo projectrepo.Repository
 }
 
 func (s *service) requireProjectMembership(ctx context.Context, projectID uint, userID uint) (*projectmodel.ProjectResponse, *ServiceError) {
-	proj, err := s.projectRepo.FindByID(ctx, projectID)
+	proj, err := s.projectRepo.FindByIDForUser(ctx, projectID, userID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, &ServiceError{
@@ -87,7 +87,6 @@ func (s *service) requireProjectMembership(ctx context.Context, projectID uint, 
 		}
 	}
 
-	proj.IsOwner = proj.OwnerID == userID
 	return proj, nil
 }
 

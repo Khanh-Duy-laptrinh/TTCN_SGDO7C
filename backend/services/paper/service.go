@@ -42,6 +42,7 @@ type Service interface {
 	CreateVersionSnapshot(ctx context.Context, userID uint, projectID uint, paperID uint, req papermodel.CreateVersionSnapshotRequest) (*papermodel.PaperDetailResponse, *ServiceError)
 	GetVersionDetail(ctx context.Context, userID uint, projectID uint, paperID uint, versionID uint) (*papermodel.VersionDetailResponse, *ServiceError)
 	GetPaperHistory(ctx context.Context, userID uint, projectID uint, paperID uint) ([]papermodel.VersionEditHistoryResponse, *ServiceError)
+	ExportPaperLaTeX(ctx context.Context, userID uint, projectID uint, paperID uint, versionID uint, layoutOverride string, citationStyleOverride string) (*papermodel.LaTeXExportResult, *ServiceError)
 }
 
 type service struct {
@@ -59,7 +60,7 @@ func NewService(paperRepo paperrepo.Repository, projectRepo projectrepo.Reposito
 }
 
 func (s *service) requireProjectMembership(ctx context.Context, projectID uint, userID uint) (*projectmodel.ProjectResponse, *ServiceError) {
-	proj, err := s.projectRepo.FindByID(ctx, projectID)
+	proj, err := s.projectRepo.FindByIDForUser(ctx, projectID, userID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, &ServiceError{StatusCode: http.StatusNotFound, Message: "Không tìm thấy dự án nghiên cứu"}
@@ -75,7 +76,6 @@ func (s *service) requireProjectMembership(ctx context.Context, projectID uint, 
 		return nil, &ServiceError{StatusCode: http.StatusForbidden, Message: "Bạn không có quyền truy cập bản thảo của dự án này"}
 	}
 
-	proj.IsOwner = proj.OwnerID == userID
 	return proj, nil
 }
 
@@ -89,10 +89,23 @@ func requireProjectActive(proj *projectmodel.ProjectResponse) *ServiceError {
 	return nil
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Cấu trúc ánh xạ node & mark của cây TipTap ProseMirror JSON
+// - Cách hoạt động : Lưu giữ nguyên vẹn type, text, attrs, danh sách marks
+//                    (bold, italic, underline, highlight, subscript, superscript, link)
+//                    và các node con khi chuẩn hóa JSON trước lúc ghi MySQL
+// - Lưu ý          : Thiếu trường Marks sẽ làm mất toàn bộ định dạng chữ sau khi tải lại trang
+// --------------------------------------------------------------------------
+type tipTapMark struct {
+	Type  string                 `json:"type"`
+	Attrs map[string]interface{} `json:"attrs,omitempty"`
+}
+
 type tipTapDocNode struct {
 	Type    string                 `json:"type"`
 	Text    string                 `json:"text,omitempty"`
 	Attrs   map[string]interface{} `json:"attrs,omitempty"`
+	Marks   []tipTapMark           `json:"marks,omitempty"`
 	Content []tipTapDocNode        `json:"content,omitempty"`
 }
 
@@ -107,9 +120,10 @@ type paperContentPayload struct {
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Khởi tạo JSON TipTap chuẩn cho bản thảo mới từ template_config (hoặc tự do)
-// - Cách hoạt động : Đọc mảng sections từ template_config để dựng sẵn các thẻ heading H2
-//                    kèm đoạn văn hướng dẫn ban đầu cho nghiên cứu sinh
-// - Lưu ý          : Nếu template == nil (Soạn thảo tự do), tạo khung 1 mục khởi đầu gọn nhẹ
+//   - Cách hoạt động : Đọc mảng sections từ template_config để dựng sẵn các thẻ heading H2
+//     kèm đoạn văn hướng dẫn ban đầu cho nghiên cứu sinh
+//   - Lưu ý          : Nếu template == nil (Soạn thảo tự do), tạo khung 1 mục khởi đầu gọn nhẹ
+//
 // --------------------------------------------------------------------------
 func buildInitialContentJSON(title string, authorsText string, citationStyleOverride string, tpl *papermodel.Template) string {
 	type tplSection struct {
@@ -225,10 +239,11 @@ func collectPlainText(node tipTapDocNode) string {
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Phân tích cây TipTap ProseMirror JSON để trích xuất version_citation & đếm từ
-// - Cách hoạt động : Duyệt theo thứ tự xuất hiện từ đầu đến cuối tài liệu; ghi nhớ heading
-//                    gần nhất làm Location (VD: "1. Giới thiệu"); mỗi node type="citation"
-//                    lấy attrs.docId để tạo bản ghi version_citation gắn đúng vị trí
-// - Lưu ý          : Tính chính xác word_count (gộp abstract + nội dung văn bản)
+//   - Cách hoạt động : Duyệt theo thứ tự xuất hiện từ đầu đến cuối tài liệu; ghi nhớ heading
+//     gần nhất làm Location (VD: "1. Giới thiệu"); mỗi node type="citation"
+//     lấy attrs.docId để tạo bản ghi version_citation gắn đúng vị trí
+//   - Lưu ý          : Tính chính xác word_count (gộp abstract + nội dung văn bản)
+//
 // --------------------------------------------------------------------------
 func parseAndNormalizeContentJSON(raw json.RawMessage) (string, []papermodel.VersionCitation, int, error) {
 	trimmed := strings.TrimSpace(string(raw))
@@ -579,7 +594,7 @@ func (s *service) UpdatePaper(ctx context.Context, userID uint, projectID uint, 
 		nextStatus := strings.ToUpper(strings.TrimSpace(req.Status))
 		if (nextStatus == papermodel.StatusArchived || strings.EqualFold(paperRow.Status, papermodel.StatusArchived)) &&
 			!proj.IsOwner && paperRow.CreatedBy != userID {
-			return nil, &ServiceError{StatusCode: http.StatusForbidden, Message: "Chỉ Chủ nhiệm đề tài hoặc người tạo bản thảo mới được phép lưu trữ / khôi phục bản thảo"}
+			return nil, &ServiceError{StatusCode: http.StatusForbidden, Message: "Chỉ Chủ nhiệm đề tài hoặc người tạo bản thảo mới được phép đóng & ẩn / khôi phục bản thảo"}
 		}
 		updates["status"] = nextStatus
 	}
@@ -626,11 +641,11 @@ func (s *service) DeletePaper(ctx context.Context, userID uint, projectID uint, 
 	}
 
 	if !proj.IsOwner && paperRow.CreatedBy != userID {
-		return &ServiceError{StatusCode: http.StatusForbidden, Message: "Chỉ Chủ nhiệm đề tài hoặc người tạo bản thảo mới có quyền lưu trữ bản thảo này"}
+		return &ServiceError{StatusCode: http.StatusForbidden, Message: "Chỉ Chủ nhiệm đề tài hoặc người tạo bản thảo mới có quyền đóng & ẩn bản thảo này"}
 	}
 
 	if err := s.paperRepo.UpdatePaper(ctx, paperID, map[string]interface{}{"status": papermodel.StatusArchived}); err != nil {
-		return &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể chuyển bản thảo vào kho lưu trữ", Err: err}
+		return &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể đóng & ẩn bản thảo", Err: err}
 	}
 	return nil
 }
@@ -652,7 +667,7 @@ func (s *service) SaveVersionContent(ctx context.Context, userID uint, projectID
 		return nil, &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể kiểm tra bản thảo", Err: err}
 	}
 	if strings.EqualFold(paperRow.Status, papermodel.StatusArchived) {
-		return nil, &ServiceError{StatusCode: http.StatusBadRequest, Message: "Bản thảo đã được lưu trữ, vui lòng khôi phục trước khi chỉnh sửa"}
+		return nil, &ServiceError{StatusCode: http.StatusBadRequest, Message: "Bản thảo hiện đang ở trạng thái Đã ẩn, vui lòng khôi phục trước khi chỉnh sửa"}
 	}
 
 	normalizedJSON, citations, _, err := parseAndNormalizeContentJSON(req.Content)
@@ -700,7 +715,7 @@ func (s *service) CreateVersionSnapshot(ctx context.Context, userID uint, projec
 		return nil, &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể tìm bản thảo", Err: err}
 	}
 	if strings.EqualFold(paperRow.Status, papermodel.StatusArchived) {
-		return nil, &ServiceError{StatusCode: http.StatusBadRequest, Message: "Không thể tạo phiên bản mới cho bản thảo đã lưu trữ"}
+		return nil, &ServiceError{StatusCode: http.StatusBadRequest, Message: "Không thể tạo phiên bản mới cho bản thảo đang ở trạng thái Đã ẩn"}
 	}
 
 	rawToSave := req.Content

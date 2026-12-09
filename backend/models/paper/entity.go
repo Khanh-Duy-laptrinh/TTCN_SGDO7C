@@ -29,7 +29,7 @@ func StatusVietnamese(status string) string {
 	case StatusCompleted:
 		return "Hoàn thành"
 	case StatusArchived:
-		return "Đã lưu trữ"
+		return "Đã ẩn"
 	default:
 		return "Bản nháp"
 	}
@@ -92,9 +92,10 @@ func (Version) TableName() string {
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Thực thể ánh xạ bảng version_citation (Liên kết trích dẫn tài liệu theo phiên bản)
-// - Cách hoạt động : Ghi nhận bài báo nào trong reference_document được trích dẫn ở mục nào
-// - Lưu ý          : Không đặt UNIQUE (version_id, research_document_id) vì 1 bài có thể
-//                    được trích dẫn ở nhiều chương/vị trí khác nhau trong cùng một phiên bản
+//   - Cách hoạt động : Ghi nhận bài báo nào trong reference_document được trích dẫn ở mục nào
+//   - Lưu ý          : Không đặt UNIQUE (version_id, research_document_id) vì 1 bài có thể
+//     được trích dẫn ở nhiều chương/vị trí khác nhau trong cùng một phiên bản
+//
 // --------------------------------------------------------------------------
 type VersionCitation struct {
 	ID                 uint   `json:"id" gorm:"column:id;primaryKey;autoIncrement"`
@@ -127,9 +128,10 @@ func (VersionEditHistory) TableName() string {
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Trích xuất layout, kiểu trích dẫn và word_count dùng chung cho Repo & Service
-// - Cách hoạt động : Đọc trước template_config để lấy mặc định của mẫu, sau đó
-//                    ưu tiên ghi đè theo thuộc tính đã lưu trong version.content
-// - Lưu ý          : Đặt tại tầng models để cả repo và service dùng lại, tránh lặp logic
+//   - Cách hoạt động : Đọc trước template_config để lấy mặc định của mẫu, sau đó
+//     ưu tiên ghi đè theo thuộc tính đã lưu trong version.content
+//   - Lưu ý          : Đặt tại tầng models để cả repo và service dùng lại, tránh lặp logic
+//
 // --------------------------------------------------------------------------
 func ExtractLayoutMeta(rawContent string, fallbackConfig string) (layout string, style string, wordCount int) {
 	layout = "single-column"

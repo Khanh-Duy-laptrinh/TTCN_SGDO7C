@@ -68,7 +68,7 @@ func ExtractPDFText(ctx context.Context, rawURL string) (text string, err error)
 	}
 
 	client := &http.Client{
-		Timeout: 20 * time.Second,
+		Timeout: 30 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("quá nhiều lần chuyển hướng khi tải PDF")
@@ -81,8 +81,9 @@ func ExtractPDFText(ctx context.Context, rawURL string) (text string, err error)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "OpenResearch-AcademicBot/1.0 (+https://openresearch.edu)")
-	req.Header.Set("Accept", "application/pdf,*/*")
+	req.Header.Set("User-Agent", "OpenResearch/1.0 (Academic Literature Indexing)")
+	req.Header.Set("Accept", "application/pdf,application/octet-stream,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 
 	resp, err := client.Do(req)
 	if err != nil {

@@ -52,6 +52,7 @@ type Entity struct {
 	DocumentURL   string `json:"document_url" gorm:"column:document_url;size:2048"` //Trang gốc
 	FileURL       string `json:"file_url" gorm:"column:file_url;size:2048"`         // Đường dẫn file pdf
 	FullText      string `json:"-" gorm:"column:full_text;type:longtext"`
+	HasFullText   bool   `json:"has_full_text" gorm:"-"`
 
 	ProcessingStatus  ProcessingStatus `json:"processing_status" gorm:"column:processing_status;size:30;default:PENDING"` // trạng thái xử lý: PENDING, PROCESSING, COMPLETED, FAILED
 	ProcessingError   string           `json:"processing_error" gorm:"column:processing_error;type:text"`                // Lỗi khi xử lý

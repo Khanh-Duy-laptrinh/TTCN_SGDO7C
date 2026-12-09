@@ -1,7 +1,9 @@
 package paper
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -194,7 +196,7 @@ func (ctrl *Controller) DeletePaper(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"message": "Đã chuyển bản thảo vào kho lưu trữ",
+		"message": "Đã đóng & ẩn bản thảo (có thể khôi phục lại bất cứ lúc nào)",
 	})
 }
 
@@ -266,4 +268,60 @@ func (ctrl *Controller) GetPaperHistory(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"history": history,
 	})
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Xuất gói dự án LaTeX (.zip Overleaf) hoặc xem trước mã nguồn (.tex/.bib)
+// - Cách hoạt động :
+//   1. Hỗ trợ query ?version_id=, ?layout= (single-column|two-column),
+//      ?citation_style= (IEEE|APA) và ?mode=preview trả JSON thay vì tải .zip.
+//   2. Phân quyền qua ResearcherOnly + CheckUserMembership giống GetPaperDetail
+//      (hỗ trợ xuất cả khi bản thảo đang Ở chế độ chỉ xem hoặc phiên bản lịch sử).
+// - Lưu ý          : Thiết lập cả filename ASCII và filename*=UTF-8'' theo RFC 5987
+// --------------------------------------------------------------------------
+func (ctrl *Controller) ExportLaTeX(c *gin.Context) {
+	userID, projectID, paperID, _, ok := extractPaperRouteContext(c, true, false)
+	if !ok {
+		return
+	}
+	var versionID uint
+	if rawVer := strings.TrimSpace(c.Query("version_id")); rawVer != "" {
+		if parsedVer, err := parseUintParam(rawVer); err == nil {
+			versionID = parsedVer
+		}
+	}
+	layoutOverride := strings.TrimSpace(c.Query("layout"))
+	styleOverride := strings.TrimSpace(c.Query("citation_style"))
+	mode := strings.ToLower(strings.TrimSpace(c.Query("mode")))
+
+	result, svcErr := ctrl.service.ExportPaperLaTeX(
+		c.Request.Context(),
+		userID,
+		projectID,
+		paperID,
+		versionID,
+		layoutOverride,
+		styleOverride,
+	)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+
+	if mode == "preview" {
+		c.JSON(http.StatusOK, papermodel.LaTeXPreviewResponse{
+			MainTex:       result.MainTex,
+			ReferencesBib: result.ReferencesBib,
+			Filename:      result.ArchiveFilename,
+			FiguresCount:  result.FiguresCount,
+			Warnings:      result.Warnings,
+		})
+		return
+	}
+
+	escapedName := url.PathEscape(result.ArchiveFilename)
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, result.ArchiveFilename, escapedName))
+	c.Header("X-Latex-Figures-Count", strconv.Itoa(result.FiguresCount))
+	c.Header("X-Latex-Warnings-Count", strconv.Itoa(len(result.Warnings)))
+	c.Data(http.StatusOK, "application/zip", result.ZipBytes)
 }

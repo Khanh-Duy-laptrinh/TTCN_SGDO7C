@@ -562,6 +562,95 @@
 }
 
 /* Paper Search Result Card */
+.paper-select-checkbox {
+  width: 16px;
+  height: 16px;
+  accent-color: #5138d6;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.paper-select-all-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 0.5rem;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.paper-select-all-label:hover {
+  border-color: #a5b4fc;
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.paper-bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.7rem 1rem;
+  border-radius: 0.75rem;
+  border: 1px solid #c7d2fe;
+  background: linear-gradient(90deg, #eef2ff 0%, #f5f3ff 100%);
+  box-shadow: 0 2px 8px rgba(81, 56, 214, 0.08);
+}
+
+.paper-bulk-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: #312e81;
+}
+
+.paper-bulk-count-badge {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  background: #5138d6;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.paper-bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.paper-bulk-clear-btn {
+  padding: 0.42rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #475569;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.paper-bulk-clear-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
 .paper-search-card {
   background: #ffffff;
   border-radius: 0.75rem;
@@ -571,7 +660,28 @@
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-  transition: box-shadow 150ms ease, border-color 150ms ease;
+  transition: box-shadow 150ms ease, border-color 150ms ease, background-color 150ms ease;
+}
+
+.paper-search-card.is-selected {
+  border-color: #818cf8;
+  background: #fafaff;
+  box-shadow: 0 0 0 1px rgba(81, 56, 214, 0.16);
+}
+
+.paper-card-top-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.paper-card-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border-radius: 4px;
+  cursor: pointer;
 }
 
 .paper-search-card:hover {

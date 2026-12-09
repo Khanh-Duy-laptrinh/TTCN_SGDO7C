@@ -6,6 +6,7 @@ import { ManuscriptModal } from "../modals/ManuscriptModal";
 import { AddPaperToProjectModal } from "../modals/AddPaperToProjectModal";
 import { CitationModal } from "../modals/CitationModal";
 import { UserProfileModal } from "../modals/UserProfileModal";
+import { ForceChangePasswordModal } from "../modals/ForceChangePasswordModal";
 import { Toast } from "../common/Toast";
 import "./AppLayout.css";
 
@@ -42,6 +43,7 @@ const AppLayout = () => {
       <AddPaperToProjectModal />
       <CitationModal />
       <UserProfileModal />
+      <ForceChangePasswordModal />
 
       {/* 6. Global Notifications Toast */}
       <Toast />

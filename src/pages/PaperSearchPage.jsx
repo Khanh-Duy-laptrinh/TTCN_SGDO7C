@@ -13,6 +13,18 @@ import "../styles/pages/PaperSearchPage.css";
 const SEARCH_SESSION_KEY = "research.paperSearch";
 const SELECTED_PAPER_KEY = "research.selectedPaper";
 
+const getPaperSelectionKey = (paper) => {
+  if (!paper) return "";
+  return String(
+    paper.id ||
+      paper.researchDocumentId ||
+      paper.openalexId ||
+      paper.doi ||
+      paper.title ||
+      "",
+  ).trim();
+};
+
 const SCOPE_TABS = [
   {
     key: "all",
@@ -146,6 +158,8 @@ const PaperSearchPage = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [expandedAbstracts, setExpandedAbstracts] = useState({});
   const [removingKey, setRemovingKey] = useState(null);
+  const [selectedPapersMap, setSelectedPapersMap] = useState({});
+  const selectAllCheckboxRef = useRef(null);
 
   // Giữ bản sao state mới nhất để listener sự kiện reference-updated gọi re-fetch chính xác
   const latestSearchStateRef = useRef({ scope, rules, filters });
@@ -233,6 +247,20 @@ const PaperSearchPage = () => {
 
         setSearchResults(normalized);
         setTotalResults(total);
+        setSelectedPapersMap((prev) => {
+          const prevKeys = Object.keys(prev);
+          if (prevKeys.length === 0) return prev;
+          const next = { ...prev };
+          let changed = false;
+          normalized.forEach((doc) => {
+            const k = getPaperSelectionKey(doc);
+            if (k && next[k]) {
+              next[k] = doc;
+              changed = true;
+            }
+          });
+          return changed ? next : prev;
+        });
         setExternalWarning(String(data.external_warning || ""));
         setFacets({
           venues: Array.isArray(data.facets?.venues) ? data.facets.venues : [],
@@ -400,6 +428,7 @@ const PaperSearchPage = () => {
     setRules(emptyRules);
     setFilters(cleanFilters);
     setShowDateRow(false);
+    setSelectedPapersMap({});
     executeSearch(scope, emptyRules, cleanFilters);
   };
 
@@ -420,6 +449,7 @@ const PaperSearchPage = () => {
     };
     setScope(nextScope);
     setFilters(nextFilters);
+    setSelectedPapersMap({});
 
     const nextParams = new URLSearchParams(searchParams);
     nextParams.set("scope", nextScope);
@@ -552,6 +582,80 @@ const PaperSearchPage = () => {
       `Đã sao chép ${searchResults.length} trích dẫn BibTeX của trang hiện tại!`,
       "success",
     );
+  };
+
+  const selectedPapersList = useMemo(
+    () => Object.values(selectedPapersMap),
+    [selectedPapersMap],
+  );
+
+  const selectedOnPageCount = useMemo(
+    () =>
+      searchResults.filter((p) =>
+        Boolean(selectedPapersMap[getPaperSelectionKey(p)]),
+      ).length,
+    [searchResults, selectedPapersMap],
+  );
+
+  const allOnPageSelected =
+    searchResults.length > 0 && selectedOnPageCount === searchResults.length;
+  const someOnPageSelected =
+    selectedOnPageCount > 0 && selectedOnPageCount < searchResults.length;
+
+  useEffect(() => {
+    if (selectAllCheckboxRef.current) {
+      selectAllCheckboxRef.current.indeterminate = someOnPageSelected;
+    }
+  }, [someOnPageSelected]);
+
+  const handleToggleSelectPaper = (paper) => {
+    const key = getPaperSelectionKey(paper);
+    if (!key) return;
+    setSelectedPapersMap((prev) => {
+      const next = { ...prev };
+      if (next[key]) {
+        delete next[key];
+      } else {
+        next[key] = paper;
+      }
+      return next;
+    });
+  };
+
+  const handleToggleSelectAllPage = () => {
+    if (searchResults.length === 0) return;
+    setSelectedPapersMap((prev) => {
+      const next = { ...prev };
+      if (allOnPageSelected) {
+        searchResults.forEach((p) => {
+          const k = getPaperSelectionKey(p);
+          if (k) delete next[k];
+        });
+      } else {
+        searchResults.forEach((p) => {
+          const k = getPaperSelectionKey(p);
+          if (k) next[k] = p;
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleCopySelectedBibtex = () => {
+    if (selectedPapersList.length === 0) return;
+    const bundle = selectedPapersList
+      .map((p) => formatAcademicCitation(p, "BIBTEX"))
+      .join("\n\n");
+    navigator.clipboard.writeText(bundle);
+    showToast(
+      `Đã sao chép ${selectedPapersList.length} trích dẫn BibTeX đã chọn!`,
+      "success",
+    );
+  };
+
+  const handleOpenBatchSaveModal = () => {
+    if (selectedPapersList.length === 0) return;
+    openAddPaperModal(selectedPapersList);
   };
 
   const handleRemoveFromProject = async (paper, targetProjectId) => {
@@ -896,20 +1000,35 @@ const PaperSearchPage = () => {
                     {activeScopeMeta.label}
                   </span>
                   {searchResults.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleCopyPageBibtex}
-                      className="paper-export-bibtex-btn"
-                      title="Sao chép toàn bộ trích dẫn BibTeX của các bài trên trang này"
-                    >
-                      <span
-                        className="material-symbols-outlined"
-                        style={{ fontSize: "14px" }}
+                    <>
+                      <label
+                        className="paper-select-all-label"
+                        title="Chọn hoặc bỏ chọn toàn bộ bài báo trên trang này"
                       >
-                        code
-                      </span>
-                      Xuất BibTeX ({searchResults.length})
-                    </button>
+                        <input
+                          ref={selectAllCheckboxRef}
+                          type="checkbox"
+                          checked={allOnPageSelected}
+                          onChange={handleToggleSelectAllPage}
+                          className="paper-select-checkbox"
+                        />
+                        <span>Chọn tất cả trang ({searchResults.length})</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handleCopyPageBibtex}
+                        className="paper-export-bibtex-btn"
+                        title="Sao chép toàn bộ trích dẫn BibTeX của các bài trên trang này"
+                      >
+                        <span
+                          className="material-symbols-outlined"
+                          style={{ fontSize: "14px" }}
+                        >
+                          code
+                        </span>
+                        Xuất BibTeX ({searchResults.length})
+                      </button>
+                    </>
                   )}
                 </>
               )}
@@ -1010,6 +1129,57 @@ const PaperSearchPage = () => {
             </div>
           )}
 
+          {/* Thanh thao tác hàng loạt khi tích chọn nhiều bài báo */}
+          {selectedPapersList.length > 0 && (
+            <div
+              className="paper-bulk-bar"
+              role="region"
+              aria-label="Thao tác hàng loạt bài báo đã chọn"
+            >
+              <div className="paper-bulk-info">
+                <span className="paper-bulk-count-badge">
+                  {selectedPapersList.length}
+                </span>
+                <span>bài báo đang được chọn</span>
+              </div>
+              <div className="paper-bulk-actions">
+                <button
+                  type="button"
+                  onClick={handleOpenBatchSaveModal}
+                  className="paper-btn-primary"
+                >
+                  <span
+                    className="material-symbols-outlined"
+                    style={{ fontSize: "16px" }}
+                  >
+                    library_add
+                  </span>
+                  <span>Lưu {selectedPapersList.length} bài vào Dự án</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopySelectedBibtex}
+                  className="paper-export-bibtex-btn"
+                >
+                  <span
+                    className="material-symbols-outlined"
+                    style={{ fontSize: "14px" }}
+                  >
+                    code
+                  </span>
+                  <span>BibTeX đã chọn ({selectedPapersList.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPapersMap({})}
+                  className="paper-bulk-clear-btn"
+                >
+                  Bỏ chọn
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Danh sách thẻ bài báo */}
           <div className="paper-search-results-list">
             {isLoading ? (
@@ -1065,30 +1235,54 @@ const PaperSearchPage = () => {
                     ? rawRemovableProjectId
                     : "";
 
+                const selectionKey = getPaperSelectionKey(paper);
+                const isCardSelected = Boolean(selectedPapersMap[selectionKey]);
+
                 return (
-                  <article key={paper.id} className="paper-search-card">
-                    {/* Hàng 1: Huy hiệu định danh học thuật tinh gọn */}
-                    <div className="paper-card-badges">
-                      {paper.openAccess && (
-                        <Badge variant="open-access">
-                          Open Access
-                          {paper.oaStatus
-                            ? ` • ${paper.oaStatus.toUpperCase()}`
-                            : ""}
-                        </Badge>
-                      )}
-                      <span
-                        className="paper-pill paper-pill-citations"
-                        title="Tổng số lượt trích dẫn ghi nhận"
+                  <article
+                    key={paper.id}
+                    className={`paper-search-card ${isCardSelected ? "is-selected" : ""}`}
+                  >
+                    {/* Hàng 1: Ô tích chọn + Huy hiệu định danh học thuật */}
+                    <div className="paper-card-top-row">
+                      <label
+                        className="paper-card-checkbox-label"
+                        title={
+                          isCardSelected
+                            ? "Bỏ chọn bài báo này"
+                            : "Tích chọn bài báo để lưu hàng loạt"
+                        }
                       >
+                        <input
+                          type="checkbox"
+                          checked={isCardSelected}
+                          onChange={() => handleToggleSelectPaper(paper)}
+                          className="paper-select-checkbox"
+                          aria-label={`Chọn bài báo ${paper.title}`}
+                        />
+                      </label>
+                      <div className="paper-card-badges">
+                        {paper.openAccess && (
+                          <Badge variant="open-access">
+                            Open Access
+                            {paper.oaStatus
+                              ? ` • ${paper.oaStatus.toUpperCase()}`
+                              : ""}
+                          </Badge>
+                        )}
                         <span
-                          className="material-symbols-outlined"
-                          style={{ fontSize: "13px" }}
+                          className="paper-pill paper-pill-citations"
+                          title="Tổng số lượt trích dẫn ghi nhận"
                         >
-                          format_quote
+                          <span
+                            className="material-symbols-outlined"
+                            style={{ fontSize: "13px" }}
+                          >
+                            format_quote
+                          </span>
+                          Trích dẫn: {paper.citationCount.toLocaleString("vi-VN")}
                         </span>
-                        Trích dẫn: {paper.citationCount.toLocaleString("vi-VN")}
-                      </span>
+                      </div>
                     </div>
 
                     {/* Hàng 2: Tiêu đề bài báo */}

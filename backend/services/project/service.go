@@ -18,24 +18,29 @@ import (
 )
 
 var (
-	ErrInvalidInput       = errors.New("dữ liệu dự án không hợp lệ")
-	ErrUnauthorized       = errors.New("bạn không có quyền truy cập dự án này")
-	ErrOwnerOnly          = errors.New("chỉ chủ nhiệm đề tài mới có quyền thực hiện thao tác này")
-	ErrNotFound           = errors.New("không tìm thấy dự án nghiên cứu")
-	ErrUserNotFound        = errors.New("không tìm thấy tài khoản với email này trong hệ thống")
-	ErrMemberExists        = errors.New("người dùng này đã là thành viên chính thức của dự án")
-	ErrInvitationPending   = errors.New("đã gửi lời mời cho người dùng này, đang chờ phản hồi")
-	ErrInvitationNotFound  = errors.New("không tìm thấy lời mời tham gia dự án hoặc lời mời đã được xử lý")
-	ErrProjectNotActive    = errors.New("chỉ có thể mời thành viên khi dự án đang ở trạng thái Đang tiến hành")
-	ErrMemberNotFound      = errors.New("thành viên không thuộc dự án hoặc đã rời dự án")
-	ErrCannotRemoveOwner   = errors.New("không thể xóa chủ nhiệm đề tài khỏi dự án")
-	ErrTargetUserInactive  = errors.New("không thể mời tài khoản đang bị khóa hoặc vô hiệu hóa vào dự án")
-	ErrCannotAddAdmin      = errors.New("không thể mời tài khoản quản trị viên vào dự án nghiên cứu")
-	ErrInvalidCategory     = errors.New("lĩnh vực nghiên cứu không tồn tại")
-	ErrInvalidCategoryName = errors.New("tên lĩnh vực nghiên cứu phải có từ 2 đến 100 ký tự")
-	ErrNewOwnerNotFound    = errors.New("không tìm thấy tài khoản chủ nhiệm mới trong hệ thống")
-	ErrNewOwnerInactive    = errors.New("không thể chuyển quyền chủ nhiệm cho tài khoản đang bị khóa hoặc vô hiệu hóa")
-	ErrNewOwnerAdmin       = errors.New("không thể chuyển quyền chủ nhiệm dự án cho tài khoản quản trị viên")
+	ErrInvalidInput            = errors.New("dữ liệu dự án không hợp lệ")
+	ErrUnauthorized            = errors.New("bạn không có quyền truy cập dự án này")
+	ErrOwnerOnly               = errors.New("chỉ chủ nhiệm đề tài hoặc đồng chủ nhiệm mới có quyền thực hiện thao tác này")
+	ErrPrimaryOwnerOnly        = errors.New("chỉ chủ nhiệm chính của đề tài mới có quyền thực hiện thao tác này")
+	ErrNotFound                = errors.New("không tìm thấy dự án nghiên cứu")
+	ErrUserNotFound            = errors.New("không tìm thấy tài khoản với email này trong hệ thống")
+	ErrMemberExists            = errors.New("người dùng này đã là thành viên chính thức của dự án")
+	ErrInvitationPending       = errors.New("đã gửi lời mời cho người dùng này, đang chờ phản hồi")
+	ErrInvitationNotFound      = errors.New("không tìm thấy lời mời tham gia dự án hoặc lời mời đã được xử lý")
+	ErrProjectNotActive        = errors.New("chỉ có thể mời thành viên khi dự án đang ở trạng thái Đang tiến hành")
+	ErrProjectNotActiveForRole = errors.New("chỉ có thể thay đổi vai trò thành viên khi dự án đang ở trạng thái Đang tiến hành")
+	ErrMemberNotFound          = errors.New("thành viên không thuộc dự án hoặc đã rời dự án")
+	ErrCannotRemoveOwner       = errors.New("không thể xóa chủ nhiệm chính của đề tài khỏi dự án")
+	ErrCannotRemoveCoOwner     = errors.New("chỉ chủ nhiệm chính mới có quyền xóa đồng chủ nhiệm khỏi dự án")
+	ErrCannotDemotePrimaryOwner = errors.New("không thể hạ quyền chủ nhiệm chính; vui lòng chuyển quyền chủ nhiệm chính trước")
+	ErrInvalidMemberRole       = errors.New("vai trò thành viên trong dự án chỉ chấp nhận OWNER hoặc MEMBER")
+	ErrTargetUserInactive      = errors.New("không thể mời tài khoản đang bị khóa hoặc vô hiệu hóa vào dự án")
+	ErrCannotAddAdmin          = errors.New("không thể mời tài khoản quản trị viên vào dự án nghiên cứu")
+	ErrInvalidCategory         = errors.New("lĩnh vực nghiên cứu không tồn tại")
+	ErrInvalidCategoryName     = errors.New("tên lĩnh vực nghiên cứu phải có từ 2 đến 100 ký tự")
+	ErrNewOwnerNotFound        = errors.New("không tìm thấy tài khoản chủ nhiệm mới trong hệ thống")
+	ErrNewOwnerInactive        = errors.New("không thể chuyển quyền chủ nhiệm cho tài khoản đang bị khóa hoặc vô hiệu hóa")
+	ErrNewOwnerAdmin           = errors.New("không thể chuyển quyền chủ nhiệm dự án cho tài khoản quản trị viên")
 )
 
 type Service interface {
@@ -48,6 +53,7 @@ type Service interface {
 	GetProjectMembers(ctx context.Context, currentUserID uint, projectID uint, includeInvited bool) ([]projectmodel.ProjectMemberResponse, error)
 	AddProjectMember(ctx context.Context, currentUserID uint, projectID uint, req projectmodel.AddMemberRequest) (*projectmodel.ProjectMemberResponse, error)
 	RemoveProjectMember(ctx context.Context, currentUserID uint, projectID uint, targetUserID uint) error
+	UpdateProjectMemberRole(ctx context.Context, currentUserID uint, projectID uint, targetUserID uint, req projectmodel.UpdateMemberRoleRequest) (*projectmodel.ProjectMemberResponse, error)
 	GetMyInvitations(ctx context.Context, currentUserID uint) ([]projectmodel.ProjectInvitationResponse, error)
 	AcceptInvitation(ctx context.Context, currentUserID uint, projectID uint) (*projectmodel.ProjectResponse, error)
 	DeclineInvitation(ctx context.Context, currentUserID uint, projectID uint) error
@@ -118,21 +124,23 @@ func (s *service) CreateProject(ctx context.Context, userID uint, req projectmod
 		return nil, err
 	}
 
-	res, err := s.projectRepo.FindByID(ctx, newProj.ID)
+	res, err := s.projectRepo.FindByIDForUser(ctx, newProj.ID, userID)
 	if err != nil {
 		return nil, err
 	}
 	res.IsOwner = true
+	res.IsPrimaryOwner = true
+	res.MemberRole = projectmodel.MemberRoleOwner
 	return res, nil
 }
 
 // --------------------------------------------------------------------------
-// [CƠ CHẾ]: Kiểm tra dự án tồn tại và xác thực user là Owner hoặc thành viên ACTIVE
-// - Cách hoạt động : Tách rõ lỗi 404 (dự án không tồn tại) và 403 (không có quyền)
-// - Lưu ý          : Thành viên đã rời (status = LEFT) bị từ chối ở CheckUserMembership
+// [CƠ CHẾ]: Kiểm tra dự án tồn tại và xác thực user là Chủ nhiệm chính, Đồng chủ nhiệm hoặc thành viên ACTIVE
+// - Cách hoạt động : Tách rõ lỗi 404 (dự án không tồn tại) và 403 (không có quyền); nạp sẵn IsOwner/IsPrimaryOwner
+// - Lưu ý          : Thành viên đã rời (status = LEFT) hoặc đang INVITED bị từ chối ở CheckUserMembership
 // --------------------------------------------------------------------------
 func (s *service) requireProjectMembership(ctx context.Context, projectID uint, userID uint) (*projectmodel.ProjectResponse, error) {
-	proj, err := s.projectRepo.FindByID(ctx, projectID)
+	proj, err := s.projectRepo.FindByIDForUser(ctx, projectID, userID)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrNotFound
@@ -148,14 +156,13 @@ func (s *service) requireProjectMembership(ctx context.Context, projectID uint, 
 		return nil, ErrUnauthorized
 	}
 
-	proj.IsOwner = proj.OwnerID == userID
 	return proj, nil
 }
 
 // --------------------------------------------------------------------------
-// [CƠ CHẾ]: Xác thực thao tác chỉ dành cho Chủ nhiệm đề tài (Owner)
-// - Cách hoạt động : Kiểm tra thành viên trước, sau đó đối chiếu OwnerID == userID
-// - Lưu ý          : Ngăn Member thường sửa thông tin dự án hoặc tự ý thêm thành viên
+// [CƠ CHẾ]: Xác thực thao tác dành cho Chủ nhiệm chính hoặc Đồng chủ nhiệm (Owner)
+// - Cách hoạt động : Kiểm tra thành viên trước, sau đó kiểm tra proj.IsOwner
+// - Lưu ý          : Ngăn Member thường sửa thông tin dự án hoặc mời thành viên
 // --------------------------------------------------------------------------
 func (s *service) requireProjectOwner(ctx context.Context, projectID uint, userID uint) (*projectmodel.ProjectResponse, error) {
 	proj, err := s.requireProjectMembership(ctx, projectID, userID)
@@ -164,6 +171,22 @@ func (s *service) requireProjectOwner(ctx context.Context, projectID uint, userI
 	}
 	if !proj.IsOwner {
 		return nil, ErrOwnerOnly
+	}
+	return proj, nil
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Xác thực thao tác tối cao chỉ dành riêng cho Chủ nhiệm chính (project.owner_id)
+// - Cách hoạt động : Dùng cho bổ nhiệm/miễn nhiệm Đồng chủ nhiệm, đổi trạng thái, chuyển chủ và lưu trữ dự án
+// - Lưu ý          : Đồng chủ nhiệm (Co-Owner) vẫn bị chặn 403 ở các thao tác này (Phương án A)
+// --------------------------------------------------------------------------
+func (s *service) requireProjectPrimaryOwner(ctx context.Context, projectID uint, userID uint) (*projectmodel.ProjectResponse, error) {
+	proj, err := s.requireProjectMembership(ctx, projectID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !proj.IsPrimaryOwner {
+		return nil, ErrPrimaryOwnerOnly
 	}
 	return proj, nil
 }
@@ -261,15 +284,15 @@ func (s *service) validateNewOwner(ctx context.Context, projectID uint, newOwner
 }
 
 // --------------------------------------------------------------------------
-// [CƠ CHẾ]: Cập nhật thông tin, trạng thái và chuyển quyền Chủ nhiệm dự án
-//   - Cách hoạt động : Chỉ Owner hiện tại mới được gọi; nếu có new_owner_id khác owner
-//     hiện tại thì xác thực điều kiện rồi đẩy xuống Repo chạy Transaction
-//   - Lưu ý          : Cuối hàm gán lại res.IsOwner = res.OwnerID == userID để phản ánh
-//     ngay việc mất quyền Owner sau khi chuyển nhượng thành công
+// [CƠ CHẾ]: Cập nhật thông tin, trạng thái và chuyển quyền Chủ nhiệm chính dự án
+//   - Cách hoạt động : Cả Chủ nhiệm chính và Đồng chủ nhiệm được sửa tên, mô tả, lĩnh vực;
+//     riêng đổi trạng thái dự án (status) và chuyển quyền Chủ nhiệm chính (new_owner_id)
+//     chỉ dành cho Chủ nhiệm chính (IsPrimaryOwner)
+//   - Lưu ý          : Đọc lại bằng FindByIDForUser để phản ánh chính xác vai trò mới sau khi đổi chủ
 //
 // --------------------------------------------------------------------------
 func (s *service) UpdateProject(ctx context.Context, userID uint, projectID uint, req projectmodel.UpdateProjectRequest) (*projectmodel.ProjectResponse, error) {
-	// Chỉ Chủ nhiệm đề tài hiện tại mới được sửa thông tin/trạng thái hoặc chuyển chủ dự án
+	// Cho phép Chủ nhiệm chính hoặc Đồng chủ nhiệm truy cập bước đầu
 	proj, err := s.requireProjectOwner(ctx, projectID, userID)
 	if err != nil {
 		return nil, err
@@ -288,9 +311,14 @@ func (s *service) UpdateProject(ctx context.Context, userID uint, projectID uint
 		updates["description"] = strings.TrimSpace(*req.Description)
 	}
 
-	if req.Status != "" {
-		// Chuẩn hóa chữ hoa để đồng bộ với quy ước DB
-		updates["status"] = strings.ToUpper(strings.TrimSpace(req.Status))
+	if strings.TrimSpace(req.Status) != "" {
+		nextStatus := strings.ToUpper(strings.TrimSpace(req.Status))
+		if nextStatus != strings.ToUpper(strings.TrimSpace(proj.Status)) {
+			if !proj.IsPrimaryOwner {
+				return nil, ErrPrimaryOwnerOnly
+			}
+			updates["status"] = nextStatus
+		}
 	}
 
 	if req.CategoryID > 0 {
@@ -310,8 +338,11 @@ func (s *service) UpdateProject(ctx context.Context, userID uint, projectID uint
 		updates["category_id"] = cat.ID
 	}
 
-	// Chỉ kích hoạt luồng chuyển quyền khi new_owner_id > 0 và khác chủ nhiệm hiện tại
+	// Chỉ Chủ nhiệm chính hiện tại mới được chuyển giao ghế Chủ nhiệm chính
 	if req.NewOwnerID > 0 && req.NewOwnerID != proj.OwnerID {
+		if !proj.IsPrimaryOwner {
+			return nil, ErrPrimaryOwnerOnly
+		}
 		if err := s.validateNewOwner(ctx, projectID, req.NewOwnerID); err != nil {
 			return nil, err
 		}
@@ -330,21 +361,16 @@ func (s *service) UpdateProject(ctx context.Context, userID uint, projectID uint
 		}
 	}
 
-	res, err := s.projectRepo.FindByID(ctx, projectID)
-	if err != nil {
-		return nil, err
-	}
-	res.IsOwner = res.OwnerID == userID
-	return res, nil
+	return s.projectRepo.FindByIDForUser(ctx, projectID, userID)
 }
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Xóa mềm dự án bằng cách chuyển trạng thái sang ARCHIVED
-// - Cách hoạt động : Chỉ Owner mới được phép gọi; cập nhật status = 'ARCHIVED' trên bảng project
+// - Cách hoạt động : Chỉ Chủ nhiệm chính mới được phép gọi; cập nhật status = 'ARCHIVED' trên bảng project
 // - Lưu ý          : Không xóa cứng để bảo toàn bản thảo, tài liệu tham khảo và lịch sử nghiên cứu
 // --------------------------------------------------------------------------
 func (s *service) DeleteProject(ctx context.Context, userID uint, projectID uint) (*projectmodel.ProjectResponse, error) {
-	if _, err := s.requireProjectOwner(ctx, projectID, userID); err != nil {
+	if _, err := s.requireProjectPrimaryOwner(ctx, projectID, userID); err != nil {
 		return nil, err
 	}
 
@@ -358,12 +384,7 @@ func (s *service) DeleteProject(ctx context.Context, userID uint, projectID uint
 		return nil, err
 	}
 
-	res, err := s.projectRepo.FindByID(ctx, projectID)
-	if err != nil {
-		return nil, err
-	}
-	res.IsOwner = res.OwnerID == userID
-	return res, nil
+	return s.projectRepo.FindByIDForUser(ctx, projectID, userID)
 }
 
 func (s *service) GetCategories(ctx context.Context) ([]categorymodel.Category, error) {
@@ -467,9 +488,23 @@ func (s *service) RemoveProjectMember(ctx context.Context, currentUserID uint, p
 		return err
 	}
 
-	// Nếu không phải Owner thì chỉ được phép tự rời dự án (targetUserID == currentUserID)
+	if targetUserID == proj.OwnerID {
+		return ErrCannotRemoveOwner
+	}
+
+	// Nếu không phải Chủ nhiệm (Chủ nhiệm chính/Đồng chủ nhiệm) thì chỉ được tự rời dự án
 	if !proj.IsOwner && targetUserID != currentUserID {
 		return ErrOwnerOnly
+	}
+
+	// Đồng chủ nhiệm không được phép xóa Đồng chủ nhiệm khác (chỉ Chủ nhiệm chính được quyền này)
+	if targetUserID != currentUserID && !proj.IsPrimaryOwner {
+		targetDetail, detailErr := s.projectRepo.GetMemberDetail(ctx, projectID, targetUserID)
+		if detailErr == nil &&
+			strings.EqualFold(targetDetail.Status, projectmodel.MemberStatusActive) &&
+			strings.EqualFold(targetDetail.MemberRole, projectmodel.MemberRoleOwner) {
+			return ErrCannotRemoveCoOwner
+		}
 	}
 
 	if err := s.projectRepo.RemoveMember(ctx, projectID, targetUserID); err != nil {
@@ -487,6 +522,67 @@ func (s *service) RemoveProjectMember(ctx context.Context, currentUserID uint, p
 	return nil
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Bổ nhiệm hoặc miễn nhiệm vai trò Đồng chủ nhiệm (OWNER / MEMBER)
+// - Cách hoạt động : Chỉ Chủ nhiệm chính được gọi khi dự án ACTIVE; không cho hạ quyền
+//                    Chủ nhiệm chính và chỉ áp dụng cho thành viên ACTIVE không phải Admin
+// - Lưu ý          : Trả về ProjectMemberResponse mới nhất để Frontend cập nhật danh sách ngay
+// --------------------------------------------------------------------------
+func (s *service) UpdateProjectMemberRole(ctx context.Context, currentUserID uint, projectID uint, targetUserID uint, req projectmodel.UpdateMemberRoleRequest) (*projectmodel.ProjectMemberResponse, error) {
+	proj, err := s.requireProjectPrimaryOwner(ctx, projectID, currentUserID)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(strings.TrimSpace(proj.Status), projectmodel.StatusActive) {
+		return nil, ErrProjectNotActiveForRole
+	}
+
+	nextRole := strings.ToUpper(strings.TrimSpace(req.Role))
+	if nextRole != projectmodel.MemberRoleOwner && nextRole != projectmodel.MemberRoleMember {
+		return nil, ErrInvalidMemberRole
+	}
+
+	if targetUserID == proj.OwnerID && nextRole != projectmodel.MemberRoleOwner {
+		return nil, ErrCannotDemotePrimaryOwner
+	}
+
+	targetUser, err := s.userRepo.FindByID(ctx, targetUserID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrMemberNotFound
+		}
+		return nil, err
+	}
+	if !strings.EqualFold(strings.TrimSpace(targetUser.Status), usermodel.StatusActive) {
+		return nil, ErrTargetUserInactive
+	}
+	if targetRole, roleErr := s.roleRepo.FindByID(ctx, targetUser.Role_id); roleErr == nil {
+		if strings.EqualFold(strings.TrimSpace(targetRole.Name), "Admin") {
+			return nil, ErrCannotAddAdmin
+		}
+	}
+
+	if err := s.projectRepo.UpdateMemberRole(ctx, projectID, targetUserID, nextRole); err != nil {
+		if errors.Is(err, projectrepo.ErrCannotDemotePrimaryOwner) {
+			return nil, ErrCannotDemotePrimaryOwner
+		}
+		if errors.Is(err, projectrepo.ErrMemberNotFound) {
+			return nil, ErrMemberNotFound
+		}
+		if errors.Is(err, projectrepo.ErrProjectNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+
+	detail, err := s.projectRepo.GetMemberDetail(ctx, projectID, targetUserID)
+	if err != nil {
+		return nil, err
+	}
+	detail.IsCurrent = detail.UserID == currentUserID
+	return detail, nil
+}
+
 func (s *service) GetMyInvitations(ctx context.Context, currentUserID uint) ([]projectmodel.ProjectInvitationResponse, error) {
 	return s.projectRepo.ListUserInvitations(ctx, currentUserID)
 }
@@ -502,12 +598,7 @@ func (s *service) AcceptInvitation(ctx context.Context, currentUserID uint, proj
 		return nil, err
 	}
 
-	res, err := s.projectRepo.FindByID(ctx, projectID)
-	if err != nil {
-		return nil, err
-	}
-	res.IsOwner = res.OwnerID == currentUserID
-	return res, nil
+	return s.projectRepo.FindByIDForUser(ctx, projectID, currentUserID)
 }
 
 func (s *service) DeclineInvitation(ctx context.Context, currentUserID uint, projectID uint) error {

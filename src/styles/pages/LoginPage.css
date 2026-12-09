@@ -534,6 +534,90 @@
   gap: 0.35rem;
 }
 
+.login-forgot-sub {
+  margin: 0.15rem 0 0;
+  font-size: 0.72rem;
+  color: #64748b;
+}
+
+.login-forgot-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+
+.login-forgot-cancel-btn {
+  padding: 0.72rem 1rem;
+  border-radius: 0.75rem;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #475569;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.login-forgot-cancel-btn:hover:not(:disabled) {
+  background: #f8fafc;
+}
+
+.login-forgot-fallback-hint {
+  margin: 0.25rem 0 0;
+  font-size: 0.7rem;
+  line-height: 1.45;
+  color: #64748b;
+}
+
+.login-forgot-info-box {
+  padding: 0.65rem 0.75rem;
+  border-radius: 0.65rem;
+  border: 1px solid #c7d2fe;
+  background: #eef2ff;
+  color: #312e81;
+  font-size: 0.74rem;
+  line-height: 1.45;
+}
+
+.login-forgot-success-box {
+  padding: 0.75rem;
+  border-radius: 0.65rem;
+  border: 1px solid #a7f3d0;
+  background: #ecfdf5;
+  color: #065f46;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  font-weight: 500;
+}
+
+.login-otp-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.7rem 1rem;
+  border-radius: 0.75rem;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #0f172a;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: 0.38em;
+  text-align: center;
+  outline: none;
+}
+
+.login-otp-input:focus {
+  border-color: #5138d6;
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(81, 56, 214, 0.12);
+}
+
+.login-forgot-links-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
 .login-demo-box {
   margin-top: 1.5rem;
   padding: 0.75rem;
