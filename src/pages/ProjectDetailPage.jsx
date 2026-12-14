@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useParams, useLocation, useNavigate, Link } from "react-router-dom";
 import { useApp } from "../context/AppContext";
 import {
@@ -15,9 +15,17 @@ import {
   normalizeDocumentRecord,
 } from "../utils/academic";
 import { PAPER_STATUS_OPTIONS } from "../context/features/useManuscriptFeature";
+import {
+  buildMemberColorMap,
+  buildMemberDisplayNameMap,
+} from "../utils/memberColors";
 import { Badge } from "../components/common/Badge";
 import { EditProjectModal } from "../components/modals/EditProjectModal";
 import { ProjectMemberModal } from "../components/modals/ProjectMemberModal";
+import {
+  DocumentVisibilityModal,
+  DocumentVisibilitySelector,
+} from "../components/modals/DocumentVisibilityModal";
 import { ProjectTaskKanban } from "../components/projects/ProjectTaskKanban";
 import "../styles/pages/ProjectDetailPage.css";
 
@@ -56,6 +64,8 @@ const ProjectDetailPage = () => {
     setAiSuggestions,
     sendAiMessage,
     syncProjectRag,
+    openProjectMindmapModal,
+    openPaperSummaryPdfModal,
     showToast,
   } = useApp();
 
@@ -81,6 +91,51 @@ const ProjectDetailPage = () => {
   const [refSearchTerm, setRefSearchTerm] = useState("");
   const [syncingRag, setSyncingRag] = useState(false);
   const [syncingDocId, setSyncingDocId] = useState(null);
+  const [uploadPdfModalOpen, setUploadPdfModalOpen] = useState(false);
+  const [uploadPdfQueue, setUploadPdfQueue] = useState([]);
+  const [isPdfDragOver, setIsPdfDragOver] = useState(false);
+  const [pdfOptionalOpen, setPdfOptionalOpen] = useState(false);
+  const [uploadPdfForm, setUploadPdfForm] = useState({
+    title: "",
+    authors: "",
+    publication_year: "",
+    venue: "",
+    doi: "",
+    abstract: "",
+  });
+  const [uploadingPdf, setUploadingPdf] = useState(false);
+  const [uploadVisibilityScope, setUploadVisibilityScope] = useState("PROJECT");
+  const [uploadAllowedUserIds, setUploadAllowedUserIds] = useState([]);
+  const [projectMembers, setProjectMembers] = useState([]);
+  const [visibilityTargetDoc, setVisibilityTargetDoc] = useState(null);
+  const pdfFileInputRef = useRef(null);
+
+  const memberColorMap = useMemo(
+    () => buildMemberColorMap(projectMembers),
+    [projectMembers],
+  );
+  const memberDisplayNameMap = useMemo(
+    () => buildMemberDisplayNameMap(projectMembers),
+    [projectMembers],
+  );
+
+  const fetchProjectMembers = useCallback(async () => {
+    if (!id) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/projects/${id}/members`, {
+        method: "GET",
+        credentials: "include",
+      });
+      if (res.ok) {
+        const list = await res.json().catch(() => []);
+        if (Array.isArray(list)) {
+          setProjectMembers(list);
+        }
+      }
+    } catch {
+      // Không chặn UI nếu tạm lỗi mạng khi lấy danh sách thành viên
+    }
+  }, [id]);
 
   const isPrimaryOwner = Boolean(
     project?.isPrimaryOwner ??
@@ -153,6 +208,7 @@ const ProjectDetailPage = () => {
       saveSelectedProject(proj);
       if (!silent) {
         fetchProjectReferences();
+        fetchProjectMembers();
       }
     } catch (err) {
       if (!silent) {
@@ -167,7 +223,7 @@ const ProjectDetailPage = () => {
         setLoading(false);
       }
     }
-  }, [id, fetchProjectReferences]);
+  }, [id, fetchProjectReferences, fetchProjectMembers]);
 
   useEffect(() => {
     const tabParam = new URLSearchParams(location.search).get("tab");
@@ -239,6 +295,268 @@ const ProjectDetailPage = () => {
       );
     } finally {
       setSyncingDocId(null);
+    }
+  };
+
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Quản lý hàng đợi kéo-thả tệp PDF tài liệu tham khảo (<= 15MB/tệp)
+  // - Cách hoạt động : Chấp nhận kéo thả hoặc chọn nhiều tệp .pdf; không bắt buộc
+  //                    nhập tay metadata vì Backend tự bóc DOI/Title/Authors/Abstract
+  // - Lưu ý          : Khác với Bản thảo soạn thảo (tạo ở tab Bản thảo & Bài viết)
+  // --------------------------------------------------------------------------
+  const resetUploadPdfState = () => {
+    setUploadPdfQueue([]);
+    setIsPdfDragOver(false);
+    setPdfOptionalOpen(false);
+    setUploadPdfForm({
+      title: "",
+      authors: "",
+      publication_year: "",
+      venue: "",
+      doi: "",
+      abstract: "",
+    });
+    setUploadVisibilityScope("PROJECT");
+    setUploadAllowedUserIds([]);
+    if (pdfFileInputRef.current) {
+      pdfFileInputRef.current.value = "";
+    }
+  };
+
+  const handleOpenUploadPdfModal = () => {
+    resetUploadPdfState();
+    fetchProjectMembers();
+    setUploadPdfModalOpen(true);
+  };
+
+  const handleCloseUploadPdfModal = () => {
+    if (uploadingPdf) return;
+    setUploadPdfModalOpen(false);
+    resetUploadPdfState();
+  };
+
+  const enqueuePdfFiles = (fileList) => {
+    const incoming = Array.from(fileList || []);
+    if (incoming.length === 0) return;
+
+    const accepted = [];
+    let rejectedType = 0;
+    let rejectedSize = 0;
+
+    for (const file of incoming) {
+      const isPdf =
+        String(file.type || "").toLowerCase() === "application/pdf" ||
+        /\.pdf$/i.test(file.name || "");
+      if (!isPdf) {
+        rejectedType += 1;
+        continue;
+      }
+      if (file.size > 15 * 1024 * 1024) {
+        rejectedSize += 1;
+        continue;
+      }
+      accepted.push(file);
+    }
+
+    if (rejectedType > 0) {
+      showToast(
+        `Đã bỏ qua ${rejectedType} tệp không phải định dạng PDF (.pdf).`,
+        "warning",
+      );
+    }
+    if (rejectedSize > 0) {
+      showToast(
+        `Có ${rejectedSize} tệp vượt quá giới hạn tối đa 15MB/tệp.`,
+        "warning",
+      );
+    }
+    if (accepted.length === 0) return;
+
+    setUploadPdfQueue((prev) => {
+      const seen = new Set(prev.map((item) => `${item.name}::${item.sizeBytes}`));
+      const next = [...prev];
+      for (const file of accepted) {
+        const key = `${file.name}::${file.size}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        next.push({
+          id: `${file.name}_${file.size}_${Math.random().toString(36).slice(2, 8)}`,
+          file,
+          name: file.name,
+          sizeBytes: file.size,
+          status: "pending",
+          detectedTitle: "",
+          detectedYear: 0,
+          errorMsg: "",
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleSelectUploadPdfFile = (e) => {
+    enqueuePdfFiles(e.target.files);
+    e.target.value = "";
+  };
+
+  const handlePdfDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsPdfDragOver(false);
+    if (uploadingPdf) return;
+    enqueuePdfFiles(e.dataTransfer?.files);
+  };
+
+  const handleRemovePdfQueueItem = (itemId) => {
+    if (uploadingPdf) return;
+    setUploadPdfQueue((prev) => prev.filter((item) => item.id !== itemId));
+  };
+
+  const handleUploadPdfSubmit = async (e) => {
+    e.preventDefault();
+    if (!project?.id || uploadingPdf) return;
+
+    const pendingItems = uploadPdfQueue.filter(
+      (item) => item.status === "pending" || item.status === "error",
+    );
+    if (pendingItems.length === 0) {
+      showToast(
+        "Vui lòng kéo thả hoặc chọn ít nhất 1 tệp PDF tài liệu tham khảo.",
+        "warning",
+      );
+      return;
+    }
+
+    const useSingleCustomFields = uploadPdfQueue.length === 1 && pdfOptionalOpen;
+    if (useSingleCustomFields && uploadPdfForm.title.trim() && uploadPdfForm.title.trim().length < 3) {
+      showToast("Tiêu đề tùy chỉnh phải có ít nhất 3 ký tự.", "warning");
+      return;
+    }
+
+    setUploadingPdf(true);
+    let successCount = 0;
+    let errorCount = 0;
+
+    try {
+      for (const item of pendingItems) {
+        setUploadPdfQueue((prev) =>
+          prev.map((q) =>
+            q.id === item.id ? { ...q, status: "uploading", errorMsg: "" } : q,
+          ),
+        );
+
+        try {
+          const formData = new FormData();
+          formData.append("file", item.file);
+          formData.append("visibility_scope", uploadVisibilityScope || "PROJECT");
+          if (
+            uploadVisibilityScope === "RESTRICTED" &&
+            uploadAllowedUserIds.length > 0
+          ) {
+            formData.append(
+              "allowed_user_ids",
+              JSON.stringify(uploadAllowedUserIds),
+            );
+          }
+
+          if (useSingleCustomFields) {
+            if (uploadPdfForm.title.trim()) {
+              formData.append("title", uploadPdfForm.title.trim());
+            }
+            if (uploadPdfForm.authors.trim()) {
+              formData.append("authors", uploadPdfForm.authors.trim());
+            }
+            if (String(uploadPdfForm.publication_year || "").trim()) {
+              formData.append(
+                "publication_year",
+                String(uploadPdfForm.publication_year).trim(),
+              );
+            }
+            if (uploadPdfForm.venue.trim()) {
+              formData.append("venue", uploadPdfForm.venue.trim());
+            }
+            if (uploadPdfForm.doi.trim()) {
+              formData.append("doi", uploadPdfForm.doi.trim());
+            }
+            if (uploadPdfForm.abstract.trim()) {
+              formData.append("abstract", uploadPdfForm.abstract.trim());
+            }
+          }
+
+          const res = await fetch(
+            `${API_BASE}/api/projects/${project.id}/references/upload-pdf`,
+            {
+              method: "POST",
+              credentials: "include",
+              body: formData,
+            },
+          );
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.message || "Không thể tải tệp PDF lên dự án.");
+          }
+
+          const docInfo = data?.data?.document || {};
+          successCount += 1;
+          setUploadPdfQueue((prev) =>
+            prev.map((q) =>
+              q.id === item.id
+                ? {
+                    ...q,
+                    status: "done",
+                    detectedTitle: docInfo.title || item.name,
+                    detectedYear: Number(docInfo.publication_year || 0),
+                    errorMsg: "",
+                  }
+                : q,
+            ),
+          );
+        } catch (err) {
+          errorCount += 1;
+          setUploadPdfQueue((prev) =>
+            prev.map((q) =>
+              q.id === item.id
+                ? {
+                    ...q,
+                    status: "error",
+                    errorMsg:
+                      err instanceof Error ? err.message : "Lỗi khi tải tệp PDF.",
+                  }
+                : q,
+            ),
+          );
+        }
+      }
+
+      if (successCount > 0) {
+        await fetchProjectReferences();
+        await fetchProjectDetail({ silent: true });
+        window.dispatchEvent(
+          new CustomEvent("openresearch:reference-updated", {
+            detail: { projectId: String(project.id) },
+          }),
+        );
+      }
+
+      if (errorCount === 0 && successCount > 0) {
+        showToast(
+          successCount === 1
+            ? "Đã lưu PDF tài liệu tham khảo & tự động nhận diện thông tin!"
+            : `Đã lưu ${successCount} tệp PDF tham khảo & tự động nhận diện thông tin!`,
+          "success",
+        );
+        setUploadPdfModalOpen(false);
+        resetUploadPdfState();
+      } else if (successCount > 0 && errorCount > 0) {
+        showToast(
+          `Đã lưu ${successCount} tệp thành công, ${errorCount} tệp gặp lỗi.`,
+          "warning",
+        );
+      } else if (errorCount > 0) {
+        showToast("Không thể tải lên các tệp PDF vừa chọn.", "error");
+      }
+    } finally {
+      setUploadingPdf(false);
     }
   };
 
@@ -875,36 +1193,68 @@ const ProjectDetailPage = () => {
                   </button>
                 )}
                 {projectPapers.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={syncingRag}
-                    onClick={handleSyncProjectRag}
-                    className="project-btn-ai"
-                    title="Bóc tách PDF Open Access và đồng bộ vào Qdrant Vector DB cho Trợ lý AI"
-                  >
-                    <span
-                      className="material-symbols-outlined"
-                      style={{ fontSize: "15px" }}
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openProjectMindmapModal(project)}
+                      className="project-btn-ai"
+                      title="Phân cụm AI & vẽ Sơ đồ Mindmap trực quan kho tài liệu dự án"
                     >
-                      {syncingRag ? "progress_activity" : "neurology"}
-                    </span>
-                    <span>{syncingRag ? "Đang đồng bộ AI..." : "Đồng bộ AI / RAG"}</span>
-                  </button>
+                      <span
+                        className="material-symbols-outlined"
+                        style={{ fontSize: "15px" }}
+                      >
+                        account_tree
+                      </span>
+                      <span>Sơ đồ Mindmap AI</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={syncingRag}
+                      onClick={handleSyncProjectRag}
+                      className="project-btn-ai"
+                      title="Bóc tách PDF Open Access và đồng bộ vào Qdrant Vector DB cho Trợ lý AI"
+                    >
+                      <span
+                        className="material-symbols-outlined"
+                        style={{ fontSize: "15px" }}
+                      >
+                        {syncingRag ? "progress_activity" : "neurology"}
+                      </span>
+                      <span>{syncingRag ? "Đang đồng bộ AI..." : "Đồng bộ AI / RAG"}</span>
+                    </button>
+                  </>
                 )}
                 {project.status === "ACTIVE" ? (
-                  <button
-                    type="button"
-                    onClick={() => navigate("/search")}
-                    className="project-pane-add-btn"
-                  >
-                    <span
-                      className="material-symbols-outlined"
-                      style={{ fontSize: "16px" }}
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleOpenUploadPdfModal}
+                      className="project-btn-upload-pdf"
+                      title="Kéo thả tệp PDF tài liệu tham khảo (tối đa 15MB/tệp) để AI RAG đọc hiểu và chèn trích dẫn [1]"
                     >
-                      add
-                    </span>
-                    <span>Thêm tài liệu từ kho lưu trữ</span>
-                  </button>
+                      <span
+                        className="material-symbols-outlined"
+                        style={{ fontSize: "16px" }}
+                      >
+                        upload_file
+                      </span>
+                      <span>Tải PDF tham khảo</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate("/search")}
+                      className="project-pane-add-btn"
+                    >
+                      <span
+                        className="material-symbols-outlined"
+                        style={{ fontSize: "16px" }}
+                      >
+                        add
+                      </span>
+                      <span>Thêm tài liệu từ kho lưu trữ</span>
+                    </button>
+                  </>
                 ) : (
                   <span
                     className="project-pane-readonly-note"
@@ -935,6 +1285,33 @@ const ProjectDetailPage = () => {
                       {paper.openAccess && (
                         <Badge variant="open-access">Open Access</Badge>
                       )}
+                      {paper.visibilityScope === "RESTRICTED" ? (
+                        <span
+                          className="project-vis-badge is-restricted"
+                          title="Chỉ Người tải lên, Chủ nhiệm chính và thành viên được chọn mới xem được"
+                        >
+                          <span className="material-symbols-outlined">lock_person</span>
+                          <span>
+                            Giới hạn ({Math.max(1, (paper.allowedUserIds || []).length)} người)
+                          </span>
+                        </span>
+                      ) : paper.visibilityScope === "PROJECT" ? (
+                        <span
+                          className="project-vis-badge is-project"
+                          title="Mọi thành viên đang hoạt động trong dự án đều xem được; ẩn khỏi Kho toàn hệ thống"
+                        >
+                          <span className="material-symbols-outlined">groups</span>
+                          <span>Nội bộ dự án</span>
+                        </span>
+                      ) : paper.source === "upload" ? (
+                        <span
+                          className="project-vis-badge is-public"
+                          title="Công khai trong Kho Học liệu toàn hệ thống"
+                        >
+                          <span className="material-symbols-outlined">public</span>
+                          <span>Công khai</span>
+                        </span>
+                      ) : null}
                       <span
                         className={`project-rag-badge ${
                           paper.processingStatus === "COMPLETED"
@@ -1059,6 +1436,41 @@ const ProjectDetailPage = () => {
                     </button>
                     <button
                       type="button"
+                      onClick={() =>
+                        openPaperSummaryPdfModal(paper, { projectId: project.id })
+                      }
+                      className="project-btn-secondary"
+                      title="Tạo Phiếu Tóm tắt Học thuật có cấu trúc & xuất PDF A4 đọc offline"
+                    >
+                      <span
+                        className="material-symbols-outlined"
+                        style={{ fontSize: "15px", color: "#5138d6" }}
+                      >
+                        picture_as_pdf
+                      </span>
+                      <span>PDF Tóm tắt</span>
+                    </button>
+                    {paper.canManageVisibility && Boolean(paper.researchDocumentId) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          fetchProjectMembers();
+                          setVisibilityTargetDoc(paper);
+                        }}
+                        className="project-btn-secondary"
+                        title="Thiết lập phạm vi hiển thị (Công khai / Nội bộ dự án / Giới hạn người xem)"
+                      >
+                        <span
+                          className="material-symbols-outlined"
+                          style={{ fontSize: "15px", color: "#0f766e" }}
+                        >
+                          admin_panel_settings
+                        </span>
+                        <span>Phân quyền</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
                       onClick={() => handleViewPaper(paper)}
                       className="project-btn-secondary"
                     >
@@ -1168,9 +1580,41 @@ const ProjectDetailPage = () => {
 
               {filteredProjectPapers.length === 0 && (
                 <div className="project-pane-empty">
-                  {projectPapers.length === 0
-                    ? "Chưa có tài liệu nào được liên kết vào dự án này."
-                    : "Không tìm thấy tài liệu nào khớp với từ khóa lọc."}
+                  <div>
+                    {projectPapers.length === 0
+                      ? "Chưa có tài liệu tham khảo nào trong dự án này."
+                      : "Không tìm thấy tài liệu nào khớp với từ khóa lọc."}
+                  </div>
+                  {projectPapers.length === 0 && project.status === "ACTIVE" && (
+                    <div className="pdf-empty-actions">
+                      <button
+                        type="button"
+                        onClick={handleOpenUploadPdfModal}
+                        className="project-btn-upload-pdf"
+                      >
+                        <span
+                          className="material-symbols-outlined"
+                          style={{ fontSize: "16px" }}
+                        >
+                          upload_file
+                        </span>
+                        <span>Kéo thả PDF tham khảo từ máy</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate("/search")}
+                        className="project-pane-add-btn"
+                      >
+                        <span
+                          className="material-symbols-outlined"
+                          style={{ fontSize: "16px" }}
+                        >
+                          search
+                        </span>
+                        <span>Tìm bài báo trên OpenAlex</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1384,6 +1828,364 @@ const ProjectDetailPage = () => {
           project={project}
           onMemberCountChanged={handleMemberCountChanged}
         />
+      )}
+
+      {/* Modal Phân quyền tài liệu 3 cấp (2A) */}
+      {project && (
+        <DocumentVisibilityModal
+          isOpen={Boolean(visibilityTargetDoc)}
+          onClose={() => setVisibilityTargetDoc(null)}
+          projectId={project.id}
+          documentItem={visibilityTargetDoc}
+          members={projectMembers}
+          currentUserId={currentUser?.id}
+          memberColorMap={memberColorMap}
+          memberDisplayNameMap={memberDisplayNameMap}
+          isProjectActive={project.status === "ACTIVE"}
+          showToast={showToast}
+          onUpdated={async () => {
+            await fetchProjectReferences();
+            await fetchProjectDetail({ silent: true });
+            window.dispatchEvent(
+              new CustomEvent("openresearch:reference-updated", {
+                detail: { projectId: String(project.id) },
+              }),
+            );
+          }}
+        />
+      )}
+
+      {/* Modal Kéo-Thả Tải trực tiếp tệp PDF Tài liệu Tham khảo (<= 15MB/tệp) */}
+      {uploadPdfModalOpen && project && (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="upload-pdf-modal-title"
+          onClick={handleCloseUploadPdfModal}
+        >
+          <div
+            className="modal-card modal-card-xl-tall"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div className="modal-header-copy">
+                <div
+                  className="modal-header-icon"
+                  style={{ background: "#ecfdf5", color: "#047857" }}
+                >
+                  <span className="material-symbols-outlined modal-header-icon-symbol">
+                    upload_file
+                  </span>
+                </div>
+                <div className="modal-title-wrap">
+                  <h3 id="upload-pdf-modal-title" className="modal-title">
+                    Tải PDF Tài liệu tham khảo vào dự án
+                  </h3>
+                  <p className="modal-subtitle">
+                    {project.code} • Dùng cho AI RAG và chèn trích dẫn [1] / (Tác giả, Năm)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={uploadingPdf}
+                onClick={handleCloseUploadPdfModal}
+                className="modal-close"
+                aria-label="Đóng hộp thoại"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleUploadPdfSubmit}
+              style={{ display: "flex", flexDirection: "column", minHeight: 0, overflow: "hidden" }}
+            >
+              <div className="modal-body modal-form" style={{ overflowY: "auto" }}>
+                <div className="pdf-upload-role-notice">
+                  <span className="material-symbols-outlined">info</span>
+                  <span>
+                    Chỉ tải lên các bài báo hoặc tài liệu tham khảo dạng PDF (tối đa 15MB/tệp).
+                    Hệ thống tự động bóc mã DOI, tiêu đề, tác giả và tóm tắt từ tệp PDF mà không
+                    cần bạn nhập tay.{" "}
+                    <em>
+                      (Bài viết của nhóm được soạn trực tiếp ở tab &ldquo;Bản thảo &amp; Bài viết&rdquo;).
+                    </em>
+                  </span>
+                </div>
+
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => !uploadingPdf && pdfFileInputRef.current?.click()}
+                  onKeyDown={(e) => {
+                    if ((e.key === "Enter" || e.key === " ") && !uploadingPdf) {
+                      e.preventDefault();
+                      pdfFileInputRef.current?.click();
+                    }
+                  }}
+                  onDragEnter={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!uploadingPdf) setIsPdfDragOver(true);
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!uploadingPdf && !isPdfDragOver) setIsPdfDragOver(true);
+                  }}
+                  onDragLeave={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setIsPdfDragOver(false);
+                  }}
+                  onDrop={handlePdfDrop}
+                  className={`pdf-dropzone ${isPdfDragOver ? "is-dragover" : ""} ${
+                    uploadingPdf ? "is-disabled" : ""
+                  }`}
+                >
+                  <input
+                    ref={pdfFileInputRef}
+                    id="upload-pdf-file-input"
+                    type="file"
+                    accept=".pdf,application/pdf"
+                    multiple
+                    disabled={uploadingPdf}
+                    onChange={handleSelectUploadPdfFile}
+                    className="pdf-dropzone-input"
+                  />
+                  <div className="pdf-dropzone-icon">
+                    <span className="material-symbols-outlined">cloud_upload</span>
+                  </div>
+                  <p className="pdf-dropzone-title">
+                    Kéo &amp; thả 1 hoặc nhiều tệp PDF tham khảo vào đây
+                  </p>
+                  <p className="pdf-dropzone-sub">
+                    hoặc nhấn để chọn tệp từ máy tính • Hỗ trợ PDF văn bản &amp; PDF ảnh scan OCR AI (≤ 15MB/tệp)
+                  </p>
+                </div>
+
+                {uploadPdfQueue.length > 0 && (
+                  <div className="pdf-queue-list">
+                    {uploadPdfQueue.map((item) => (
+                      <div
+                        key={item.id}
+                        className={`pdf-queue-item ${
+                          item.status === "done"
+                            ? "is-done"
+                            : item.status === "error"
+                              ? "is-error"
+                              : item.status === "uploading"
+                                ? "is-uploading"
+                                : ""
+                        }`}
+                      >
+                        <div className="pdf-queue-left">
+                          <span className="material-symbols-outlined pdf-queue-file-icon">
+                            {item.status === "done" ? "check_circle" : "picture_as_pdf"}
+                          </span>
+                          <div className="pdf-queue-meta">
+                            <span className="pdf-queue-name" title={item.name}>
+                              {item.name}
+                            </span>
+                            <span className="pdf-queue-sub">
+                              {item.status === "uploading"
+                                ? "Đang tải lên & tự nhận diện thông tin bài báo..."
+                                : item.status === "done"
+                                  ? `Đã nhận diện: ${item.detectedTitle}${
+                                      item.detectedYear > 0 ? ` (${item.detectedYear})` : ""
+                                    }`
+                                  : item.status === "error"
+                                    ? item.errorMsg
+                                    : `${(item.sizeBytes / (1024 * 1024)).toFixed(2)} MB • Sẵn sàng tải lên`}
+                            </span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={uploadingPdf || item.status === "done"}
+                          onClick={() => handleRemovePdfQueueItem(item.id)}
+                          className="pdf-queue-remove"
+                          aria-label={`Xóa ${item.name} khỏi danh sách`}
+                          title="Xóa khỏi hàng đợi"
+                        >
+                          <span className="material-symbols-outlined" style={{ fontSize: "16px" }}>
+                            close
+                          </span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {uploadPdfQueue.length === 1 && uploadPdfQueue[0].status !== "done" && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={uploadingPdf}
+                      onClick={() => setPdfOptionalOpen((prev) => !prev)}
+                      className="pdf-optional-toggle"
+                    >
+                      <span className="material-symbols-outlined" style={{ fontSize: "15px" }}>
+                        {pdfOptionalOpen ? "expand_less" : "tune"}
+                      </span>
+                      <span>
+                        {pdfOptionalOpen
+                          ? "Ẩn phần tùy chỉnh thông tin thủ công"
+                          : "Tùy chỉnh thông tin trích dẫn thủ công (không bắt buộc)"}
+                      </span>
+                    </button>
+
+                    {pdfOptionalOpen && (
+                      <div className="pdf-optional-box">
+                        <div>
+                          <label className="modal-field-label" htmlFor="upload-pdf-title-input">
+                            Tiêu đề bài báo (để trống để hệ thống tự đọc từ PDF)
+                          </label>
+                          <input
+                            id="upload-pdf-title-input"
+                            type="text"
+                            value={uploadPdfForm.title}
+                            onChange={(e) =>
+                              setUploadPdfForm((prev) => ({ ...prev, title: e.target.value }))
+                            }
+                            placeholder="Để trống nếu muốn tự động nhận diện từ tệp PDF..."
+                            className="modal-input"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="modal-field-label" htmlFor="upload-pdf-authors-input">
+                            Nhóm tác giả (phân cách bằng dấu phẩy)
+                          </label>
+                          <input
+                            id="upload-pdf-authors-input"
+                            type="text"
+                            value={uploadPdfForm.authors}
+                            onChange={(e) =>
+                              setUploadPdfForm((prev) => ({ ...prev, authors: e.target.value }))
+                            }
+                            placeholder="VD: Nguyễn Văn A, Trần Thị B"
+                            className="modal-input"
+                          />
+                        </div>
+
+                        <div className="modal-edit-grid">
+                          <div>
+                            <label className="modal-field-label" htmlFor="upload-pdf-year-input">
+                              Năm xuất bản
+                            </label>
+                            <input
+                              id="upload-pdf-year-input"
+                              type="number"
+                              min="1950"
+                              max="2100"
+                              value={uploadPdfForm.publication_year}
+                              onChange={(e) =>
+                                setUploadPdfForm((prev) => ({
+                                  ...prev,
+                                  publication_year: e.target.value,
+                                }))
+                              }
+                              placeholder="Tự nhận diện"
+                              className="modal-input"
+                            />
+                          </div>
+                          <div>
+                            <label className="modal-field-label" htmlFor="upload-pdf-venue-input">
+                              Tạp chí / Hội nghị
+                            </label>
+                            <input
+                              id="upload-pdf-venue-input"
+                              type="text"
+                              value={uploadPdfForm.venue}
+                              onChange={(e) =>
+                                setUploadPdfForm((prev) => ({ ...prev, venue: e.target.value }))
+                              }
+                              placeholder="VD: IEEE Access..."
+                              className="modal-input"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="modal-field-label" htmlFor="upload-pdf-doi-input">
+                            Mã DOI (nếu có)
+                          </label>
+                          <input
+                            id="upload-pdf-doi-input"
+                            type="text"
+                            value={uploadPdfForm.doi}
+                            onChange={(e) =>
+                              setUploadPdfForm((prev) => ({ ...prev, doi: e.target.value }))
+                            }
+                            placeholder="VD: 10.1109/ACCESS.2024.123456"
+                            className="modal-input"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                <div className="pdf-visibility-box">
+                  <label className="modal-field-label" style={{ marginBottom: "0.4rem", display: "block" }}>
+                    Phạm vi quyền xem tài liệu sau khi tải lên
+                  </label>
+                  <DocumentVisibilitySelector
+                    visibilityScope={uploadVisibilityScope}
+                    onChangeVisibilityScope={setUploadVisibilityScope}
+                    allowedUserIds={uploadAllowedUserIds}
+                    onChangeAllowedUserIds={setUploadAllowedUserIds}
+                    members={projectMembers}
+                    addedByUserId={currentUser?.id}
+                    currentUserId={currentUser?.id}
+                    memberColorMap={memberColorMap}
+                    memberDisplayNameMap={memberDisplayNameMap}
+                    disabled={uploadingPdf}
+                  />
+                </div>
+              </div>
+
+              <div className="modal-footer pdf-upload-modal-footer">
+                  <button
+                    type="button"
+                    disabled={uploadingPdf}
+                    onClick={handleCloseUploadPdfModal}
+                    className="modal-btn modal-btn-secondary"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={
+                      uploadingPdf ||
+                      uploadPdfQueue.filter((q) => q.status === "pending" || q.status === "error")
+                        .length === 0
+                    }
+                    className="modal-btn modal-btn-primary"
+                  >
+                    <span className="material-symbols-outlined modal-btn-symbol">
+                      {uploadingPdf ? "progress_activity" : "cloud_upload"}
+                    </span>
+                    <span>
+                      {uploadingPdf
+                        ? "Đang tải & nhận diện..."
+                        : uploadPdfQueue.filter((q) => q.status === "pending" || q.status === "error")
+                              .length > 1
+                          ? `Tải lên (${
+                              uploadPdfQueue.filter(
+                                (q) => q.status === "pending" || q.status === "error",
+                              ).length
+                            } tệp PDF)`
+                          : "Tải PDF tham khảo"}
+                    </span>
+                  </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

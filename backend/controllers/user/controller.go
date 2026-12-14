@@ -24,7 +24,6 @@ func (ctrl *Controller) Register(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Dữ liệu đăng ký không hợp lệ",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -46,7 +45,6 @@ func (ctrl *Controller) Login(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Dữ liệu đăng nhập không hợp lệ!",
-			"error":   err.Error(),
 		})
 		return
 	}

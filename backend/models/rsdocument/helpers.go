@@ -2,7 +2,9 @@ package rsdocument
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -78,6 +80,27 @@ func SanitizePDFURL(rawURL string) string {
 		strings.Contains(pathLower, "/bitstream/") ||
 		strings.Contains(lower, "viewcontent")
 	if !hasPDFSignal {
+		return ""
+	}
+	return trimmed
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Kiểm tra URL web chỉ cho phép http:// hoặc https:// (chống XSS)
+// - Cách hoạt động : Parse bằng net/url, chỉ chấp nhận scheme http/https có Host hợp lệ.
+// - Lưu ý          : Loại bỏ hoàn toàn javascript:, data:, vbscript:, file:
+// --------------------------------------------------------------------------
+func SanitizeWebURL(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	if scheme != "http" && scheme != "https" {
 		return ""
 	}
 	return trimmed
@@ -304,4 +327,145 @@ func FormatAuthorsSummary(rawAuthorsJSON string, maxNames int) string {
 		return strings.Join(names[:maxNames], ", ") + " et al."
 	}
 	return strings.Join(names, ", ")
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Chuẩn hóa giá trị visibility_scope và mảng JSON allowed_user_ids
+// - Cách hoạt động : Kiểm tra phạm vi thuộc {PUBLIC, PROJECT, RESTRICTED}; giải mã và
+//                    đóng gói JSON danh sách ID thành viên được phép xem tài liệu
+// - Lưu ý          : Trả về nil (SQL NULL) khi mảng rỗng để khớp cột JSON của MySQL
+// --------------------------------------------------------------------------
+func NormalizeVisibilityScope(raw string, defaultScope string) (string, bool) {
+	clean := strings.ToUpper(strings.TrimSpace(raw))
+	if clean == "" {
+		clean = strings.ToUpper(strings.TrimSpace(defaultScope))
+		if clean == "" {
+			clean = VisibilityPublic
+		}
+		return clean, true
+	}
+	switch clean {
+	case VisibilityPublic, VisibilityProject, VisibilityRestricted:
+		return clean, true
+	default:
+		return "", false
+	}
+}
+
+func ParseAllowedUserIDs(raw *string) []uint {
+	if raw == nil {
+		return []uint{}
+	}
+	trimmed := strings.TrimSpace(*raw)
+	if trimmed == "" || trimmed == "null" || trimmed == "[]" {
+		return []uint{}
+	}
+
+	var parsed []uint
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return []uint{}
+	}
+	return DeduplicatePositiveUint(parsed)
+}
+
+func EncodeAllowedUserIDs(ids []uint) *string {
+	clean := DeduplicatePositiveUint(ids)
+	if len(clean) == 0 {
+		return nil
+	}
+	encoded, err := json.Marshal(clean)
+	if err != nil {
+		return nil
+	}
+	str := string(encoded)
+	return &str
+}
+
+func DeduplicatePositiveUint(ids []uint) []uint {
+	if len(ids) == 0 {
+		return []uint{}
+	}
+	seen := make(map[uint]bool, len(ids))
+	out := make([]uint, 0, len(ids))
+	for _, id := range ids {
+		if id == 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
+}
+
+// CanUserManageDocumentVisibility kiểm tra quyền đổi phân quyền tài liệu:
+// Chỉ áp dụng cho tài liệu PDF tải lên từ máy ('upload'), bởi chính Người tải lên hoặc Chủ nhiệm chính dự án
+func CanUserManageDocumentVisibility(doc Entity, userID uint, projectOwnerID uint) bool {
+	if userID == 0 || !strings.EqualFold(strings.TrimSpace(doc.Source), "upload") {
+		return false
+	}
+	if doc.AddedBy != nil && *doc.AddedBy == userID {
+		return true
+	}
+	if projectOwnerID > 0 && projectOwnerID == userID {
+		return true
+	}
+	return false
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Sinh mệnh đề SQL lọc quyền xem tài liệu dùng chung cho mọi Repo
+// - Cách hoạt động :
+//   1. ProjectDocumentVisibilitySQL: dùng khi truy vấn đã JOIN project (<projAlias>)
+//      và research_document (<docAlias>). Tài liệu PUBLIC/PROJECT mở cho mọi thành
+//      viên ACTIVE; tài liệu RESTRICTED chỉ mở cho người tải, Chủ nhiệm chính hoặc
+//      thành viên có ID nằm trong mảng JSON allowed_user_ids.
+//   2. GlobalDocumentVisibilitySQL: dùng cho kho hệ thống / chi tiết bài báo /
+//      stream PDF khi chưa có ngữ cảnh dự án cố định.
+// - Lưu ý          : Yêu cầu truyền đúng số tham số từ Project/GlobalDocumentVisibilityArgs
+// --------------------------------------------------------------------------
+func ProjectDocumentVisibilitySQL(docAlias string, projAlias string) string {
+	return fmt.Sprintf(`(
+		UPPER(COALESCE(%s.visibility_scope, 'PUBLIC')) IN ('PUBLIC', 'PROJECT')
+		OR %s.added_by = ?
+		OR %s.owner_id = ?
+		OR JSON_CONTAINS(COALESCE(%s.allowed_user_ids, JSON_ARRAY()), CAST(? AS JSON))
+	)`, docAlias, docAlias, projAlias, docAlias)
+}
+
+func ProjectDocumentVisibilityArgs(userID uint) []interface{} {
+	return []interface{}{userID, userID, strconv.FormatUint(uint64(userID), 10)}
+}
+
+func GlobalDocumentVisibilitySQL(docAlias string) string {
+	return fmt.Sprintf(`(
+		UPPER(COALESCE(%s.visibility_scope, 'PUBLIC')) = 'PUBLIC'
+		OR %s.added_by = ?
+		OR EXISTS (
+			SELECT 1
+			FROM reference_document ref_vis
+			INNER JOIN project p_vis ON p_vis.id = ref_vis.project_id
+			WHERE ref_vis.research_document_id = %s.id
+			  AND UPPER(COALESCE(p_vis.status, 'ACTIVE')) <> 'ARCHIVED'
+			  AND (
+				p_vis.owner_id = ?
+				OR EXISTS (
+					SELECT 1 FROM project_member pm_vis
+					WHERE pm_vis.project_id = p_vis.id
+					  AND pm_vis.user_id = ?
+					  AND UPPER(COALESCE(pm_vis.status, '')) = 'ACTIVE'
+					  AND pm_vis.leave_at IS NULL
+				)
+			  )
+			  AND (
+				UPPER(COALESCE(%s.visibility_scope, 'PUBLIC')) = 'PROJECT'
+				OR p_vis.owner_id = ?
+				OR JSON_CONTAINS(COALESCE(%s.allowed_user_ids, JSON_ARRAY()), CAST(? AS JSON))
+			  )
+		)
+	)`, docAlias, docAlias, docAlias, docAlias, docAlias)
+}
+
+func GlobalDocumentVisibilityArgs(userID uint) []interface{} {
+	uidStr := strconv.FormatUint(uint64(userID), 10)
+	return []interface{}{userID, userID, userID, userID, uidStr}
 }

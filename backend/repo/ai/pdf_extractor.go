@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"openresearch-backend/configs"
+	"os"
 	"strings"
 	"time"
 
@@ -54,17 +56,40 @@ func validatePublicHTTPURL(ctx context.Context, rawURL string) error {
 }
 
 // --------------------------------------------------------------------------
-// [CƠ CHẾ]: Tải và bóc tách văn bản thuần từ file PDF Open Access bên ngoài
-// - Cách hoạt động :
-//   1. Kiểm tra URL + DNS chống SSRF (cả ở request đầu và các bước Redirect).
-//   2. Tải tối đa 20MB với Timeout 20s, kiểm tra chữ ký đầu file "%PDF-".
-//   3. Dùng thư viện Go thuần ledongthuc/pdf bóc tách từng trang (có recover() chống crash).
-// - Lưu ý          : Trả về lỗi rõ ràng để Service kích hoạt fallback sang Abstract
+// [CƠ CHẾ]: Nạp byte tệp PDF từ đĩa cục bộ (upload) hoặc URL Open Access công khai
+// - Cách hoạt động : Nếu URL dạng nội bộ (/api/research/files/<sha256>.pdf), đọc
+//                    trực tiếp trên đĩa; ngược lại kiểm tra SSRF rồi tải qua HTTP.
+// - Lưu ý          : Kiểm tra giới hạn maxBytes và chữ ký "%PDF-" ở 5 byte đầu
 // --------------------------------------------------------------------------
-func ExtractPDFText(ctx context.Context, rawURL string) (text string, err error) {
+func LoadPDFBytes(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = maxPDFDownloadBytes
+	}
 	cleanURL := strings.TrimSpace(rawURL)
+	if cleanURL == "" {
+		return nil, errors.New("thiếu đường dẫn tệp PDF")
+	}
+
+	if localPath, ok := configs.ResolveLocalPDFPath(cleanURL); ok {
+		info, statErr := os.Stat(localPath)
+		if statErr != nil {
+			return nil, fmt.Errorf("không thể đọc tệp PDF cục bộ: %w", statErr)
+		}
+		if info.Size() > maxBytes {
+			return nil, fmt.Errorf("tệp PDF vượt quá giới hạn xử lý (%d MB)", maxBytes/(1<<20))
+		}
+		data, readErr := os.ReadFile(localPath)
+		if readErr != nil {
+			return nil, fmt.Errorf("lỗi đọc tệp PDF cục bộ: %w", readErr)
+		}
+		if !bytes.HasPrefix(data, []byte("%PDF-")) {
+			return nil, errors.New("tệp PDF cục bộ không hợp lệ")
+		}
+		return data, nil
+	}
+
 	if err := validatePublicHTTPURL(ctx, cleanURL); err != nil {
-		return "", err
+		return nil, err
 	}
 
 	client := &http.Client{
@@ -79,7 +104,7 @@ func ExtractPDFText(ctx context.Context, rawURL string) (text string, err error)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleanURL, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("User-Agent", "OpenResearch/1.0 (Academic Literature Indexing)")
 	req.Header.Set("Accept", "application/pdf,application/octet-stream,*/*;q=0.8")
@@ -87,20 +112,86 @@ func ExtractPDFText(ctx context.Context, rawURL string) (text string, err error)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("không thể tải file PDF: %w", err)
+		return nil, fmt.Errorf("không thể tải file PDF: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("máy chủ tài liệu từ chối tải PDF (HTTP %d)", resp.StatusCode)
+		return nil, fmt.Errorf("máy chủ tài liệu từ chối tải PDF (HTTP %d)", resp.StatusCode)
 	}
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxPDFDownloadBytes))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
 	if err != nil {
-		return "", fmt.Errorf("lỗi đọc dữ liệu PDF: %w", err)
+		return nil, fmt.Errorf("lỗi đọc dữ liệu PDF: %w", err)
 	}
 	if !bytes.HasPrefix(data, []byte("%PDF-")) {
-		return "", errors.New("tệp phản hồi không phải định dạng PDF hợp lệ (nhà xuất bản trả trang HTML)")
+		return nil, errors.New("tệp phản hồi không phải định dạng PDF hợp lệ (nhà xuất bản trả trang HTML)")
+	}
+	return data, nil
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Tải ảnh biểu đồ/hình minh họa công khai cho Gemini Multimodal Review
+// - Cách hoạt động : Kiểm tra SSRF, tải tối đa maxBytes (mặc định 4MB), xác thực
+//                    chữ ký nhị phân qua http.DetectContentType (png/jpeg/webp)
+// - Lưu ý          : Bỏ qua ảnh nội bộ/lỗi để không làm gián đoạn câu trả lời AI
+// --------------------------------------------------------------------------
+func FetchSafeChartImage(ctx context.Context, imageURL string, maxBytes int64) (string, []byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = 4 << 20
+	}
+	cleanURL := strings.TrimSpace(imageURL)
+	if err := validatePublicHTTPURL(ctx, cleanURL); err != nil {
+		return "", nil, err
+	}
+	client := &http.Client{
+		Timeout: 6 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("quá nhiều chuyển hướng ảnh")
+			}
+			return validatePublicHTTPURL(req.Context(), req.URL.String())
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleanURL, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	req.Header.Set("User-Agent", "OpenResearch/1.0 (Chart Review)")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return "", nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return "", nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return "", nil, errors.New("ảnh biểu đồ vượt quá 4MB")
+	}
+	mimeType := http.DetectContentType(data)
+	switch mimeType {
+	case "image/png", "image/jpeg", "image/webp":
+		return mimeType, data, nil
+	default:
+		return "", nil, fmt.Errorf("định dạng ảnh không hỗ trợ (%s)", mimeType)
+	}
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Trích xuất văn bản thuần tối đa maxPages trang đầu PDF bằng ledongthuc/pdf
+// - Cách hoạt động : Mở tệp PDF trong bộ nhớ, bọc recover() chống panic cấu trúc
+//                    xref lỗi, ghép text từng trang qua cleanExtractedText.
+// - Lưu ý          : Dùng chung cho bóc toàn văn RAG (>= 250 runes) và nhận diện
+//                    metadata DOI/Tiêu đề khi người dùng kéo thả tệp PDF từ máy.
+// --------------------------------------------------------------------------
+func extractPDFPagesText(data []byte, maxPages int) (text string, err error) {
+	if !bytes.HasPrefix(data, []byte("%PDF-")) {
+		return "", errors.New("tệp không phải định dạng PDF hợp lệ")
 	}
 
 	// Bọc recover() đề phòng tệp PDF bên ngoài bị lỗi cấu trúc xref gây panic trong parser
@@ -117,8 +208,11 @@ func ExtractPDFText(ctx context.Context, rawURL string) (text string, err error)
 	}
 
 	totalPages := reader.NumPage()
-	if totalPages > maxPDFPagesToRead {
-		totalPages = maxPDFPagesToRead
+	if maxPages <= 0 || maxPages > maxPDFPagesToRead {
+		maxPages = maxPDFPagesToRead
+	}
+	if totalPages > maxPages {
+		totalPages = maxPages
 	}
 
 	var sb strings.Builder
@@ -147,15 +241,44 @@ func ExtractPDFText(ctx context.Context, rawURL string) (text string, err error)
 	}
 
 	result := strings.TrimSpace(sb.String())
-	if len([]rune(result)) < 250 {
-		return "", errors.New("tệp PDF chỉ chứa ảnh scan hoặc có quá ít văn bản có thể đọc")
-	}
-
 	runes := []rune(result)
 	if len(runes) > maxPDFRunesToKeep {
 		result = string(runes[:maxPDFRunesToKeep])
 	}
 	return result, nil
+}
+
+// ExtractPDFPageRangeText bóc văn bản thuần từ tối đa maxPages trang đầu PDF (không áp ngưỡng >= 250 runes)
+func ExtractPDFPageRangeText(data []byte, maxPages int) (string, error) {
+	if maxPages <= 0 {
+		maxPages = 2
+	}
+	return extractPDFPagesText(data, maxPages)
+}
+
+// ExtractPDFTextFromBytes bóc tách văn bản thuần từ dữ liệu nhị phân PDF bằng ledongthuc/pdf
+func ExtractPDFTextFromBytes(data []byte) (string, error) {
+	result, err := extractPDFPagesText(data, maxPDFPagesToRead)
+	if err != nil {
+		return "", err
+	}
+	if len([]rune(result)) < 250 {
+		return "", errors.New("tệp PDF chỉ chứa ảnh scan hoặc có quá ít văn bản có thể đọc")
+	}
+	return result, nil
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Tải và bóc tách văn bản thuần từ file PDF Open Access hoặc nội bộ
+// - Cách hoạt động : Nạp byte từ đĩa hoặc HTTP (SSRF check) rồi gọi ExtractPDFTextFromBytes
+// - Lưu ý          : Trả về lỗi rõ ràng để Service kích hoạt fallback OCR hoặc Abstract
+// --------------------------------------------------------------------------
+func ExtractPDFText(ctx context.Context, rawURL string) (string, error) {
+	data, err := LoadPDFBytes(ctx, rawURL, maxPDFDownloadBytes)
+	if err != nil {
+		return "", err
+	}
+	return ExtractPDFTextFromBytes(data)
 }
 
 // cleanExtractedText gộp khoảng trắng thừa và giữ lại phân đoạn rõ ràng sau khi đọc PDF

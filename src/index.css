@@ -1,19 +1,24 @@
-@layer base {
-  :root {
-    --brand-primary: #5138D6;
-    --brand-dark: #191735;
-    --brand-surface: #F7F7FC;
-    --brand-border: #E5E5F0;
-    --brand-success: #16A36A;
-    --brand-warning: #D99A24;
-    --brand-error: #D94F5C;
-  }
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
 
-  body {
-    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    color: #1e293b;
-    background-color: #F7F7FC;
-  }
+:root {
+  --brand-primary: #5138D6;
+  --brand-dark: #191735;
+  --brand-surface: #F7F7FC;
+  --brand-border: #E5E5F0;
+  --brand-success: #16A36A;
+  --brand-warning: #D99A24;
+  --brand-error: #D94F5C;
+}
+
+body {
+  margin: 0;
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  color: #1e293b;
+  background-color: #F7F7FC;
 }
 
 .material-symbols-outlined {

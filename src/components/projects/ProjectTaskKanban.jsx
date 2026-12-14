@@ -67,6 +67,7 @@ export const ProjectTaskKanban = ({
     cancelledTasks: 0,
     progress: project?.progress || 0,
   });
+  const [sendingReminders, setSendingReminders] = useState(false);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState(null);
   const [busyTaskId, setBusyTaskId] = useState(null);
@@ -234,6 +235,35 @@ export const ProjectTaskKanban = ({
       };
     });
   }, [members, tasks]);
+
+  const handleSendDeadlineReminders = async () => {
+    if (!isOwner || !isProjectActive || sendingReminders) return;
+    try {
+      setSendingReminders(true);
+      const res = await fetch(
+        `${API_BASE}/api/projects/${project.id}/task-reminders`,
+        {
+          method: "POST",
+          credentials: "include",
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || "Không thể gửi email nhắc hạn.");
+      }
+      showToast(
+        data.message || "Đã kiểm tra và gửi email nhắc hạn công việc.",
+        (data.sent_count || 0) > 0 ? "success" : "info",
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Lỗi khi gửi email nhắc hạn.",
+        "error",
+      );
+    } finally {
+      setSendingReminders(false);
+    }
+  };
 
   const canDragTask = (task) => {
     if (!isProjectActive || busyTaskId) return false;
@@ -660,6 +690,25 @@ export const ProjectTaskKanban = ({
               </span>
               <span>Cố vấn AI (Deadline &amp; Tài liệu)</span>
             </button>
+            {isOwner && isProjectActive && (
+              <button
+                type="button"
+                onClick={handleSendDeadlineReminders}
+                disabled={sendingReminders}
+                className="kanban-reminder-btn"
+                title="Gửi email nhắc hạn cho các công việc quá hạn, hạn hôm nay hoặc còn <= 2 ngày"
+              >
+                <span
+                  className="material-symbols-outlined"
+                  style={{ fontSize: "14px" }}
+                >
+                  mail
+                </span>
+                <span>
+                  {sendingReminders ? "Đang gửi email..." : "Nhắc hạn Email"}
+                </span>
+              </button>
+            )}
           </div>
           <span className="kanban-drag-tip">
             <span

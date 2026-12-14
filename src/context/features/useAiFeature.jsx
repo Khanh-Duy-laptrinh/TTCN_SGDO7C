@@ -56,6 +56,57 @@ export const useAiFeature = (showToast, currentUser = null) => {
   const [aiMessages, setAiMessages] = useState([buildDefaultGreeting("")]);
 
   const activeScopeKeyRef = useRef("");
+  const editorAiBridgeRef = useRef(null);
+
+  // State cho Modal Sơ đồ Mindmap AI Tài liệu Tham khảo (3A)
+  const [mindmapModalOpen, setMindmapModalOpen] = useState(false);
+  const [mindmapLoading, setMindmapLoading] = useState(false);
+  const [mindmapError, setMindmapError] = useState("");
+  const [mindmapData, setMindmapData] = useState(null);
+  const [mindmapProjectInfo, setMindmapProjectInfo] = useState(null);
+  const mindmapReqSeqRef = useRef(0);
+
+  // State cho Modal Phiếu Tóm tắt Học thuật & Xuất PDF Bài báo (4A)
+  const [paperSummaryModalOpen, setPaperSummaryModalOpen] = useState(false);
+  const [paperSummaryLoading, setPaperSummaryLoading] = useState(false);
+  const [paperSummaryError, setPaperSummaryError] = useState("");
+  const [paperSummaryData, setPaperSummaryData] = useState(null);
+  const [paperSummaryTargetPaper, setPaperSummaryTargetPaper] = useState(null);
+  const [paperSummaryProjectId, setPaperSummaryProjectId] = useState(null);
+  const paperSummaryReqSeqRef = useRef(0);
+
+  // Đặt lại cache/state modal AI nếu người dùng chuyển tài khoản
+  useEffect(() => {
+    setMindmapModalOpen(false);
+    setMindmapLoading(false);
+    setMindmapError("");
+    setMindmapData(null);
+    setMindmapProjectInfo(null);
+    setPaperSummaryModalOpen(false);
+    setPaperSummaryLoading(false);
+    setPaperSummaryError("");
+    setPaperSummaryData(null);
+    setPaperSummaryTargetPaper(null);
+    setPaperSummaryProjectId(null);
+  }, [currentUser?.id]);
+
+  const registerEditorAiBridge = useCallback((bridgeObj) => {
+    editorAiBridgeRef.current = bridgeObj;
+  }, []);
+
+  const clearEditorAiBridge = useCallback(() => {
+    editorAiBridgeRef.current = null;
+  }, []);
+
+  const reapplyEditorAiSuggestions = useCallback(
+    (suggestions) => {
+      if (!editorAiBridgeRef.current || !Array.isArray(suggestions) || suggestions.length === 0) {
+        return { appliedCount: 0 };
+      }
+      return editorAiBridgeRef.current.applySuggestions?.(suggestions, null) || { appliedCount: 0 };
+    },
+    [],
+  );
 
   // Kiểm tra trạng thái Qdrant Vector DB & Gemini API Key
   const fetchAiStatus = useCallback(async () => {
@@ -244,16 +295,36 @@ export const useAiFeature = (showToast, currentUser = null) => {
       options.projectId !== undefined ? options.projectId : aiScope.projectId;
     const effectivePaperId =
       options.paperId !== undefined ? options.paperId : aiScope.paperId;
+    const effectiveVersionId =
+      options.versionId !== undefined ? options.versionId : aiScope.versionId;
     const effectiveMode = options.mode || aiMode || "AUTO";
     if (
       options.mode &&
-      ["AUTO", "PROJECT_RAG", "CLAIM_CRITIQUE", "TASK_ADVISOR"].includes(
-        options.mode,
-      )
+      [
+        "AUTO",
+        "PROJECT_RAG",
+        "CLAIM_CRITIQUE",
+        "MANUSCRIPT_REVIEW",
+        "MANUSCRIPT_SUGGEST",
+        "TASK_ADVISOR",
+      ].includes(options.mode)
     ) {
       setAiMode(options.mode);
     }
     const targetSessionId = options.forceNewSession ? null : activeSessionId;
+
+    // Thu thập đoạn văn đang bôi đen & toàn văn live trên trình soạn thảo (nếu đang mở bài viết đó)
+    let editorSnap = null;
+    if (
+      effectivePaperId &&
+      editorAiBridgeRef.current &&
+      Number(editorAiBridgeRef.current.paperId) === Number(effectivePaperId) &&
+      !["PAPER_SUMMARY", "TASK_ADVISOR"].includes(effectiveMode)
+    ) {
+      editorSnap = editorAiBridgeRef.current.getContextSnapshot?.({
+        selectionOverride: options.selectionOverride || null,
+      });
+    }
 
     const optimisticId = `tmp-usr-${Date.now()}`;
     setAiError("");
@@ -278,10 +349,17 @@ export const useAiFeature = (showToast, currentUser = null) => {
         session_id: targetSessionId ? Number(targetSessionId) : null,
         project_id: effectiveProjectId ? Number(effectiveProjectId) : null,
         paper_id: effectivePaperId ? Number(effectivePaperId) : null,
+        version_id: effectiveVersionId ? Number(effectiveVersionId) : null,
         doc_id: options.docId ? Number(options.docId) : null,
         mode: effectiveMode,
         message: cleanText,
       };
+      if (options.selectedText || editorSnap?.selectedText) {
+        payload.selected_text = options.selectedText || editorSnap.selectedText;
+      }
+      if (options.draftBody || editorSnap?.draftBody) {
+        payload.draft_body = options.draftBody || editorSnap.draftBody;
+      }
       if (options.paperSnapshot) {
         payload.paper_snapshot = options.paperSnapshot;
       }
@@ -315,6 +393,19 @@ export const useAiFeature = (showToast, currentUser = null) => {
         const withoutTmp = current.filter((m) => m.id !== optimisticId);
         return [...withoutTmp, userMsg, aiMsg];
       });
+
+      const suggestions = aiMsg?.metadata?.suggestions || [];
+      if (
+        suggestions.length > 0 &&
+        effectivePaperId &&
+        editorAiBridgeRef.current &&
+        Number(editorAiBridgeRef.current.paperId) === Number(effectivePaperId)
+      ) {
+        editorAiBridgeRef.current.applySuggestions?.(
+          suggestions,
+          editorSnap?.selectionBounds || null,
+        );
+      }
 
       return data;
     } catch (err) {
@@ -353,6 +444,281 @@ export const useAiFeature = (showToast, currentUser = null) => {
     return data;
   };
 
+  // Helper dựng khóa cache sessionStorage an toàn theo người dùng hiện tại
+  const getMindmapCacheKey = useCallback(
+    (projectId) =>
+      `openresearch_mindmap_v1_${currentUser?.id || 0}_${Number(projectId) || 0}`,
+    [currentUser?.id],
+  );
+
+  // Tự động xóa cache Mindmap khi tài liệu dự án vừa thêm/gỡ/đổi phân quyền
+  useEffect(() => {
+    const handleRefChanged = (event) => {
+      const pid = Number(event?.detail?.projectId || 0);
+      try {
+        if (pid > 0) {
+          sessionStorage.removeItem(getMindmapCacheKey(pid));
+        } else {
+          const prefix = `openresearch_mindmap_v1_${currentUser?.id || 0}_`;
+          Object.keys(sessionStorage).forEach((key) => {
+            if (key.startsWith(prefix)) sessionStorage.removeItem(key);
+          });
+        }
+      } catch {
+        // Bỏ qua lỗi xóa storage
+      }
+    };
+    window.addEventListener("openresearch:reference-updated", handleRefChanged);
+    return () => {
+      window.removeEventListener("openresearch:reference-updated", handleRefChanged);
+    };
+  }, [currentUser?.id, getMindmapCacheKey]);
+
+  const getPaperBriefCacheKey = useCallback(
+    (paper, projectId = null) => {
+      const numericId = Number(paper?.researchDocumentId ?? paper?.id);
+      const docPart =
+        Number.isInteger(numericId) && numericId > 0
+          ? `doc_${numericId}`
+          : `ext_${encodeURIComponent(
+              String(paper?.doi || paper?.openalexId || paper?.title || "unknown").slice(0, 80),
+            )}`;
+      return `openresearch_brief_v1_${currentUser?.id || 0}_${Number(projectId) || 0}_${docPart}`;
+    },
+    [currentUser?.id],
+  );
+
+  const getCachedPaperSummaryBrief = useCallback(
+    (paper, projectId = null) => {
+      if (!paper) return null;
+      try {
+        const raw = sessionStorage.getItem(getPaperBriefCacheKey(paper, projectId));
+        return raw ? JSON.parse(raw) : null;
+      } catch {
+        return null;
+      }
+    },
+    [getPaperBriefCacheKey],
+  );
+
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Gọi AI phân cụm & sinh Sơ đồ Mindmap tài liệu tham khảo dự án (3A)
+  // - Cách hoạt động : Lưu cache sessionStorage theo user+project; nếu force=true
+  //                    gọi POST /api/projects/:id/references/mindmap để sinh mới
+  // - Lưu ý          : Chống race condition qua mindmapReqSeqRef khi đóng/mở nhanh
+  // --------------------------------------------------------------------------
+  const openProjectMindmapModal = useCallback(
+    async (projectObj, { force = false } = {}) => {
+      const pid = Number(projectObj?.id ?? projectObj);
+      if (!pid || Number.isNaN(pid)) return null;
+
+      setMindmapProjectInfo({
+        id: pid,
+        code: projectObj?.code || "",
+        name: projectObj?.name || "",
+      });
+      setMindmapModalOpen(true);
+      setMindmapError("");
+
+      const cacheKey = getMindmapCacheKey(pid);
+      if (!force) {
+        try {
+          const cachedRaw = sessionStorage.getItem(cacheKey);
+          if (cachedRaw) {
+            const cachedData = JSON.parse(cachedRaw);
+            if (cachedData && Array.isArray(cachedData.branches)) {
+              setMindmapData(cachedData);
+              setMindmapLoading(false);
+              return cachedData;
+            }
+          }
+        } catch {
+          // Bỏ qua lỗi đọc sessionStorage
+        }
+      }
+
+      const reqSeq = ++mindmapReqSeqRef.current;
+      setMindmapLoading(true);
+      if (force) {
+        setMindmapData(null);
+      }
+
+      try {
+        const res = await fetch(`${API_BASE}/api/projects/${pid}/references/mindmap`, {
+          method: "POST",
+          credentials: "include",
+        });
+        const data = await res.json().catch(() => ({}));
+        if (reqSeq !== mindmapReqSeqRef.current) return null;
+        if (!res.ok) {
+          throw new Error(
+            data.message || "Không thể phân tích AI để tạo Sơ đồ Mindmap tài liệu.",
+          );
+        }
+        setMindmapData(data);
+        try {
+          sessionStorage.setItem(cacheKey, JSON.stringify(data));
+        } catch {
+          // Bỏ qua nếu vượt quota sessionStorage
+        }
+        return data;
+      } catch (err) {
+        if (reqSeq !== mindmapReqSeqRef.current) return null;
+        setMindmapError(
+          err instanceof Error
+            ? err.message
+            : "Lỗi khi kết nối dịch vụ AI tạo Mindmap.",
+        );
+        return null;
+      } finally {
+        if (reqSeq === mindmapReqSeqRef.current) {
+          setMindmapLoading(false);
+        }
+      }
+    },
+    [getMindmapCacheKey],
+  );
+
+  const regenerateProjectMindmap = useCallback(() => {
+    if (!mindmapProjectInfo?.id) return null;
+    return openProjectMindmapModal(mindmapProjectInfo, { force: true });
+  }, [mindmapProjectInfo, openProjectMindmapModal]);
+
+  const closeProjectMindmapModal = useCallback(() => {
+    mindmapReqSeqRef.current += 1;
+    setMindmapModalOpen(false);
+    setMindmapLoading(false);
+  }, []);
+
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Sinh Phiếu Tóm tắt Học thuật có cấu trúc (JSON -> Modal Xem trước -> PDF A4) (4A)
+  // - Cách hoạt động : Gọi POST /api/ai/paper-summary-brief với doc_id hoặc paper_snapshot,
+  //                    phát sự kiện "openresearch:paper-summary-generated" để đồng bộ lên PaperDetailPage
+  // - Lưu ý          : Chống race condition qua paperSummaryReqSeqRef
+  // --------------------------------------------------------------------------
+  const openPaperSummaryPdfModal = useCallback(
+    async (paper, { projectId = null, force = false } = {}) => {
+      if (!paper) return null;
+      const pid = Number(projectId) > 0 ? Number(projectId) : null;
+      const numericDocId = Number(paper.researchDocumentId ?? paper.id);
+      const validDocId =
+        Number.isInteger(numericDocId) && numericDocId > 0 ? numericDocId : null;
+
+      setPaperSummaryTargetPaper(paper);
+      setPaperSummaryProjectId(pid);
+      setPaperSummaryModalOpen(true);
+      setPaperSummaryError("");
+
+      const cacheKey = getPaperBriefCacheKey(paper, pid);
+      if (!force) {
+        try {
+          const cachedRaw = sessionStorage.getItem(cacheKey);
+          if (cachedRaw) {
+            const cachedBrief = JSON.parse(cachedRaw);
+            if (cachedBrief && cachedBrief.research_problem) {
+              setPaperSummaryData(cachedBrief);
+              setPaperSummaryLoading(false);
+              window.dispatchEvent(
+                new CustomEvent("openresearch:paper-summary-generated", {
+                  detail: { docId: validDocId, brief: cachedBrief },
+                }),
+              );
+              return cachedBrief;
+            }
+          }
+        } catch {
+          // Bỏ qua lỗi đọc sessionStorage
+        }
+      }
+
+      const authorsText = Array.isArray(paper.authors)
+        ? paper.authors
+            .map((a) => (typeof a === "string" ? a : a?.name || ""))
+            .filter(Boolean)
+            .join(", ")
+        : String(paper.authors_text || paper.authorsText || paper.authors || "");
+
+      const payload = {
+        ...(pid ? { project_id: pid } : {}),
+        ...(validDocId ? { doc_id: validDocId } : {}),
+        ...(!validDocId
+          ? {
+              paper_snapshot: {
+                id: 0,
+                title: String(paper.title || "").trim(),
+                authors_text: authorsText,
+                publication_year: Number(paper.year || paper.publication_year || 0) || 0,
+                venue: String(paper.venue || "").trim(),
+                doi: String(paper.doi || "").trim(),
+                abstract: String(paper.abstract || "").trim(),
+              },
+            }
+          : {}),
+      };
+
+      const reqSeq = ++paperSummaryReqSeqRef.current;
+      setPaperSummaryLoading(true);
+      if (force) {
+        setPaperSummaryData(null);
+      }
+
+      try {
+        const res = await fetch(`${API_BASE}/api/ai/paper-summary-brief`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (reqSeq !== paperSummaryReqSeqRef.current) return null;
+        if (!res.ok) {
+          throw new Error(
+            data.message || "Không thể tạo Phiếu tóm tắt học thuật cho bài báo này.",
+          );
+        }
+        setPaperSummaryData(data);
+        try {
+          sessionStorage.setItem(cacheKey, JSON.stringify(data));
+        } catch {
+          // Bỏ qua nếu vượt quota sessionStorage
+        }
+        window.dispatchEvent(
+          new CustomEvent("openresearch:paper-summary-generated", {
+            detail: { docId: validDocId || data.research_document_id || null, brief: data },
+          }),
+        );
+        return data;
+      } catch (err) {
+        if (reqSeq !== paperSummaryReqSeqRef.current) return null;
+        setPaperSummaryError(
+          err instanceof Error
+            ? err.message
+            : "Lỗi khi kết nối dịch vụ AI tóm tắt bài báo.",
+        );
+        return null;
+      } finally {
+        if (reqSeq === paperSummaryReqSeqRef.current) {
+          setPaperSummaryLoading(false);
+        }
+      }
+    },
+    [getPaperBriefCacheKey],
+  );
+
+  const regeneratePaperSummaryBrief = useCallback(() => {
+    if (!paperSummaryTargetPaper) return null;
+    return openPaperSummaryPdfModal(paperSummaryTargetPaper, {
+      projectId: paperSummaryProjectId,
+      force: true,
+    });
+  }, [paperSummaryTargetPaper, paperSummaryProjectId, openPaperSummaryPdfModal]);
+
+  const closePaperSummaryPdfModal = useCallback(() => {
+    paperSummaryReqSeqRef.current += 1;
+    setPaperSummaryModalOpen(false);
+    setPaperSummaryLoading(false);
+  }, []);
+
   return {
     isAiOpen,
     setAiOpen,
@@ -377,10 +743,32 @@ export const useAiFeature = (showToast, currentUser = null) => {
     deleteAiSession,
     sendAiMessage,
     syncProjectRag,
+    registerEditorAiBridge,
+    clearEditorAiBridge,
+    reapplyEditorAiSuggestions,
     aiSuggestions,
     setAiSuggestions,
     isAiThinking,
     aiError,
     setAiError,
+    // 3A Mindmap
+    mindmapModalOpen,
+    mindmapLoading,
+    mindmapError,
+    mindmapData,
+    mindmapProjectInfo,
+    openProjectMindmapModal,
+    regenerateProjectMindmap,
+    closeProjectMindmapModal,
+    // 4A Paper Summary Brief PDF
+    paperSummaryModalOpen,
+    paperSummaryLoading,
+    paperSummaryError,
+    paperSummaryData,
+    paperSummaryTargetPaper,
+    openPaperSummaryPdfModal,
+    regeneratePaperSummaryBrief,
+    closePaperSummaryPdfModal,
+    getCachedPaperSummaryBrief,
   };
 };

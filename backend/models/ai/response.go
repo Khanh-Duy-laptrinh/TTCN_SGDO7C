@@ -52,3 +52,62 @@ type SyncRAGResponse struct {
 	Failed           int    `json:"failed"`
 	Message          string `json:"message"`
 }
+
+// MindmapPaperNode đại diện một nút bài báo thật gắn với nhánh chủ đề trên sơ đồ tư duy
+type MindmapPaperNode struct {
+	DocID           uint   `json:"doc_id"`
+	Label           string `json:"label"`
+	Title           string `json:"title"`
+	Authors         string `json:"authors"`
+	PublicationYear uint16 `json:"publication_year"`
+	Venue           string `json:"venue"`
+	DOI             string `json:"doi"`
+	HasPDF          bool   `json:"has_pdf"`
+	HasFullText     bool   `json:"has_full_text"`
+	KeyInsight      string `json:"key_insight"`
+}
+
+// MindmapBranch biểu diễn 1 nhánh hướng tiếp cận / chủ đề trong kho tài liệu dự án
+type MindmapBranch struct {
+	ID          string             `json:"id"`
+	Title       string             `json:"title"`
+	ThemeColor  string             `json:"theme_color"`
+	Description string             `json:"description"`
+	Nodes       []MindmapPaperNode `json:"nodes"`
+}
+
+// ProjectMindmapResponse phản hồi cấu trúc cây 3 tầng từ Gemini đã hậu kiểm chống ảo giác doc_id
+type ProjectMindmapResponse struct {
+	ProjectID    uint            `json:"project_id"`
+	ProjectCode  string          `json:"project_code"`
+	ProjectName  string          `json:"project_name"`
+	DocCount     int             `json:"doc_count"`
+	CentralTopic string          `json:"central_topic"`
+	Summary      string          `json:"summary"`
+	Branches     []MindmapBranch `json:"branches"`
+	ResearchGaps []string        `json:"research_gaps"`
+	Model        string          `json:"model"`
+	GeneratedAt  string          `json:"generated_at"`
+}
+
+// PaperSummaryBriefResponse phản hồi Phiếu Tóm tắt Học thuật có cấu trúc cho 1 bài báo (xuất PDF A4)
+type PaperSummaryBriefResponse struct {
+	ResearchDocumentID uint     `json:"research_document_id,omitempty"`
+	Title              string   `json:"title"`
+	AuthorsText        string   `json:"authors_text"`
+	PublicationYear    uint16   `json:"publication_year"`
+	Venue              string   `json:"venue"`
+	DOI                string   `json:"doi"`
+	CitationCount      uint64   `json:"citation_count"`
+	SourceLevel        string   `json:"source_level"` // "FULL_TEXT" | "ABSTRACT_ONLY" | "EXTERNAL_METADATA"
+	SourceCoverageNote string   `json:"source_coverage_note"`
+	Model              string   `json:"model"`
+	GeneratedAt        string   `json:"generated_at"`
+	OneLineTakeaway    string   `json:"one_line_takeaway"`
+	ResearchProblem    string   `json:"research_problem"`
+	Methodology        string   `json:"methodology"`
+	KeyFindings        []string `json:"key_findings"`
+	Limitations        []string `json:"limitations"`
+	PracticalRelevance string   `json:"practical_relevance"`
+	Keywords           []string `json:"keywords"`
+}

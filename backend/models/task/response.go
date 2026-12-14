@@ -116,3 +116,24 @@ type TaskListResponse struct {
 	CancelledTasks int64          `json:"cancelled_tasks"`
 	Progress       int            `json:"progress"`
 }
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Bản ghi cảnh báo hạn công việc phục vụ gửi Email nhắc hạn SMTP
+// - Cách hoạt động : Kết hợp thông tin task chưa kết toán (OVERDUE/DUE_TODAY/DUE_SOON)
+//                    với thông tin dự án ACTIVE và từng thành viên đang phụ trách
+// - Lưu ý          : Dùng chung cho nút nhắc thủ công và worker quét định kỳ 6 giờ
+// --------------------------------------------------------------------------
+type TaskDeadlineAlert struct {
+	TaskID         uint   `json:"task_id"`
+	ProjectID      uint   `json:"project_id"`
+	ProjectCode    string `json:"project_code"`
+	ProjectName    string `json:"project_name"`
+	TaskTitle      string `json:"task_title"`
+	Status         string `json:"status"`
+	DueDate        string `json:"due_date"`
+	DeadlineStatus string `json:"deadline_status"`
+	DeadlineLabel  string `json:"deadline_label"`
+	AssigneeUserID uint   `json:"assignee_user_id"`
+	AssigneeName   string `json:"assignee_name"`
+	AssigneeEmail  string `json:"assignee_email"`
+}

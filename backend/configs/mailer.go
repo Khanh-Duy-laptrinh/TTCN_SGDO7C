@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"os"
 	"strings"
 	"time"
@@ -113,112 +114,213 @@ func resolveSenderAddress(cfg MailerConfig) (envelopeAddr string, fromHeader str
 	return fallback, (&mail.Address{Name: defaultName, Address: fallback}).String()
 }
 
-// SendEmail gửi email HTML + PlainText qua giao thức SMTP chuẩn (hỗ trợ STARTTLS 587, SSL 465, Mailpit)
+// EmailMessage đóng gói một thư cần gửi qua SMTP (dùng cho cả gửi lẻ lẫn gửi theo lô)
+type EmailMessage struct {
+	To        string
+	Subject   string
+	HTMLBody  string
+	PlainBody string
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Gửi 1 email hoặc danh sách email dùng chung 1 phiên SMTP duy nhất
+// - Cách hoạt động :
+//   1. Mở TCP/TLS + STARTTLS (nếu cổng khác 465) + xác thực SMTP PLAIN đúng 1 lần.
+//   2. Làm mới deadline I/O (25s) cho từng email, gửi tuần tự và gọi RSET nếu
+//      1 địa chỉ nhận bị từ chối mà không làm sập cả lô; tự mở lại kết nối
+//      tối đa 1 lần nếu kết nối bị ngắt giữa chừng.
+// - Lưu ý          : Khắc phục triệt để lỗi i/o timeout khi gửi nhiều email qua Gmail
+// --------------------------------------------------------------------------
 func SendEmail(ctx context.Context, toEmail string, subject string, htmlBody string, plainBody string) error {
+	errs := SendBatchEmails(ctx, []EmailMessage{{
+		To:        toEmail,
+		Subject:   subject,
+		HTMLBody:  htmlBody,
+		PlainBody: plainBody,
+	}})
+	if len(errs) > 0 {
+		return errs[0]
+	}
+	return nil
+}
+
+func SendBatchEmails(ctx context.Context, items []EmailMessage) []error {
+	results := make([]error, len(items))
+	if len(items) == 0 {
+		return results
+	}
+
 	cfg := LoadMailerConfig()
 	if !cfg.IsConfigured() {
-		return ErrSMTPNotConfigured
-	}
-
-	cleanTo := sanitizeHeader(toEmail)
-	if parsedTo, err := mail.ParseAddress(cleanTo); err == nil && strings.Contains(parsedTo.Address, "@") {
-		cleanTo = sanitizeHeader(parsedTo.Address)
-	}
-	if cleanTo == "" || !strings.Contains(cleanTo, "@") {
-		return errors.New("địa chỉ email người nhận không hợp lệ")
-	}
-
-	boundary := fmt.Sprintf("openresearch-alt-%d", time.Now().UnixNano())
-	encodedSubject := mime.BEncoding.Encode("utf-8", sanitizeHeader(subject))
-	envelopeFrom, fromHeader := resolveSenderAddress(cfg)
-
-	var msg strings.Builder
-	msg.WriteString(fmt.Sprintf("From: %s\r\n", fromHeader))
-	msg.WriteString(fmt.Sprintf("To: <%s>\r\n", cleanTo))
-	msg.WriteString(fmt.Sprintf("Subject: %s\r\n", encodedSubject))
-	msg.WriteString("MIME-Version: 1.0\r\n")
-	msg.WriteString(fmt.Sprintf("Content-Type: multipart/alternative; boundary=\"%s\"\r\n", boundary))
-	msg.WriteString("\r\n")
-	msg.WriteString(fmt.Sprintf("--%s\r\n", boundary))
-	msg.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
-	msg.WriteString("Content-Transfer-Encoding: 8bit\r\n\r\n")
-	msg.WriteString(plainBody)
-	msg.WriteString("\r\n")
-	msg.WriteString(fmt.Sprintf("--%s\r\n", boundary))
-	msg.WriteString("Content-Type: text/html; charset=UTF-8\r\n")
-	msg.WriteString("Content-Transfer-Encoding: 8bit\r\n\r\n")
-	msg.WriteString(htmlBody)
-	msg.WriteString("\r\n")
-	msg.WriteString(fmt.Sprintf("--%s--\r\n", boundary))
-
-	addr := net.JoinHostPort(cfg.Host, cfg.Port)
-	dialTimeout := 12 * time.Second
-	if deadline, ok := ctx.Deadline(); ok {
-		if rem := time.Until(deadline); rem > 0 && rem < dialTimeout {
-			dialTimeout = rem
+		for i := range results {
+			results[i] = ErrSMTPNotConfigured
 		}
+		return results
 	}
 
-	dialer := &net.Dialer{Timeout: dialTimeout}
-	var conn net.Conn
-	var err error
-	if cfg.Port == "465" {
-		tlsCfg := &tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12}
-		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsCfg)
-	} else {
-		conn, err = dialer.DialContext(ctx, "tcp", addr)
-	}
-	if err != nil {
-		return fmt.Errorf("không thể kết nối máy chủ SMTP (%s): %w", addr, err)
-	}
-	_ = conn.SetDeadline(time.Now().Add(dialTimeout))
+	envelopeFrom, fromHeader := resolveSenderAddress(cfg)
+	addr := net.JoinHostPort(cfg.Host, cfg.Port)
 
-	client, err := smtp.NewClient(conn, cfg.Host)
-	if err != nil {
-		_ = conn.Close()
-		return fmt.Errorf("không thể khởi tạo phiên SMTP: %w", err)
-	}
-	defer func() {
-		_ = client.Close()
-	}()
-
-	if cfg.Port != "465" {
-		if ok, _ := client.Extension("STARTTLS"); ok {
-			tlsCfg := &tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12}
-			if tlsErr := client.StartTLS(tlsCfg); tlsErr != nil {
-				return fmt.Errorf("không thể bật mã hóa STARTTLS: %w", tlsErr)
+	openSession := func() (*smtp.Client, net.Conn, error) {
+		dialTimeout := 15 * time.Second
+		if deadline, ok := ctx.Deadline(); ok {
+			if rem := time.Until(deadline); rem > 0 && rem < dialTimeout {
+				dialTimeout = rem
 			}
 		}
-	}
-
-	if cfg.User != "" && cfg.Pass != "" {
-		auth := smtp.PlainAuth("", cfg.User, cfg.Pass, cfg.Host)
-		if authErr := client.Auth(auth); authErr != nil {
-			return fmt.Errorf("xác thực SMTP thất bại (kiểm tra SMTP_USER/SMTP_PASS): %w", authErr)
+		dialer := &net.Dialer{Timeout: dialTimeout}
+		var conn net.Conn
+		var err error
+		if cfg.Port == "465" {
+			tlsCfg := &tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12}
+			conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsCfg)
+		} else {
+			conn, err = dialer.DialContext(ctx, "tcp", addr)
 		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("không thể kết nối máy chủ SMTP (%s): %w", addr, err)
+		}
+		_ = conn.SetDeadline(time.Now().Add(25 * time.Second))
+
+		client, err := smtp.NewClient(conn, cfg.Host)
+		if err != nil {
+			_ = conn.Close()
+			return nil, nil, fmt.Errorf("không thể khởi tạo phiên SMTP: %w", err)
+		}
+
+		if cfg.Port != "465" {
+			if ok, _ := client.Extension("STARTTLS"); ok {
+				tlsCfg := &tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12}
+				if tlsErr := client.StartTLS(tlsCfg); tlsErr != nil {
+					_ = client.Close()
+					return nil, nil, fmt.Errorf("không thể bật mã hóa STARTTLS: %w", tlsErr)
+				}
+			}
+		}
+
+		if cfg.User != "" && cfg.Pass != "" {
+			auth := smtp.PlainAuth("", cfg.User, cfg.Pass, cfg.Host)
+			if authErr := client.Auth(auth); authErr != nil {
+				_ = client.Close()
+				return nil, nil, fmt.Errorf("xác thực SMTP thất bại (kiểm tra SMTP_USER/SMTP_PASS): %w", authErr)
+			}
+		}
+		return client, conn, nil
 	}
 
-	if err := client.Mail(envelopeFrom); err != nil {
-		return fmt.Errorf("lỗi thiết lập người gửi SMTP: %w", err)
-	}
-	if err := client.Rcpt(cleanTo); err != nil {
-		return fmt.Errorf("lỗi thiết lập người nhận SMTP: %w", err)
+	var client *smtp.Client
+	var conn net.Conn
+	defer func() {
+		if client != nil {
+			_ = client.Quit()
+			_ = client.Close()
+		}
+	}()
+
+	ensureConnected := func() error {
+		if client != nil {
+			return nil
+		}
+		c, rawConn, openErr := openSession()
+		if openErr != nil {
+			return openErr
+		}
+		client = c
+		conn = rawConn
+		return nil
 	}
 
-	writer, err := client.Data()
-	if err != nil {
-		return fmt.Errorf("không thể gửi nội dung email: %w", err)
-	}
-	if _, err := writer.Write([]byte(msg.String())); err != nil {
-		_ = writer.Close()
-		return fmt.Errorf("lỗi ghi dữ liệu email: %w", err)
-	}
-	if err := writer.Close(); err != nil {
-		return fmt.Errorf("lỗi hoàn tất gửi email: %w", err)
+	sendOneOnClient := func(c *smtp.Client, rawConn net.Conn, cleanTo string, payload []byte) error {
+		ioLimit := time.Now().Add(25 * time.Second)
+		if deadline, ok := ctx.Deadline(); ok && deadline.Before(ioLimit) {
+			ioLimit = deadline
+		}
+		_ = rawConn.SetDeadline(ioLimit)
+
+		if err := c.Mail(envelopeFrom); err != nil {
+			_ = c.Reset()
+			return fmt.Errorf("lỗi thiết lập người gửi SMTP: %w", err)
+		}
+		if err := c.Rcpt(cleanTo); err != nil {
+			_ = c.Reset()
+			return fmt.Errorf("lỗi thiết lập người nhận SMTP: %w", err)
+		}
+		writer, err := c.Data()
+		if err != nil {
+			_ = c.Reset()
+			return fmt.Errorf("không thể gửi nội dung email: %w", err)
+		}
+		if _, err := writer.Write(payload); err != nil {
+			_ = writer.Close()
+			return fmt.Errorf("lỗi ghi dữ liệu email: %w", err)
+		}
+		if err := writer.Close(); err != nil {
+			return fmt.Errorf("lỗi hoàn tất gửi email: %w", err)
+		}
+		return nil
 	}
 
-	_ = client.Quit()
-	return nil
+	for idx, item := range items {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			results[idx] = ctxErr
+			continue
+		}
+
+		cleanTo := sanitizeHeader(item.To)
+		if parsedTo, parseErr := mail.ParseAddress(cleanTo); parseErr == nil && strings.Contains(parsedTo.Address, "@") {
+			cleanTo = sanitizeHeader(parsedTo.Address)
+		}
+		if cleanTo == "" || !strings.Contains(cleanTo, "@") {
+			results[idx] = errors.New("địa chỉ email người nhận không hợp lệ")
+			continue
+		}
+
+		boundary := fmt.Sprintf("openresearch-alt-%d-%d", time.Now().UnixNano(), idx)
+		encodedSubject := mime.BEncoding.Encode("utf-8", sanitizeHeader(item.Subject))
+		var msg strings.Builder
+		msg.WriteString(fmt.Sprintf("From: %s\r\n", fromHeader))
+		msg.WriteString(fmt.Sprintf("To: <%s>\r\n", cleanTo))
+		msg.WriteString(fmt.Sprintf("Subject: %s\r\n", encodedSubject))
+		msg.WriteString("MIME-Version: 1.0\r\n")
+		msg.WriteString(fmt.Sprintf("Content-Type: multipart/alternative; boundary=\"%s\"\r\n", boundary))
+		msg.WriteString("\r\n")
+		msg.WriteString(fmt.Sprintf("--%s\r\n", boundary))
+		msg.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
+		msg.WriteString("Content-Transfer-Encoding: 8bit\r\n\r\n")
+		msg.WriteString(item.PlainBody)
+		msg.WriteString("\r\n")
+		msg.WriteString(fmt.Sprintf("--%s\r\n", boundary))
+		msg.WriteString("Content-Type: text/html; charset=UTF-8\r\n")
+		msg.WriteString("Content-Transfer-Encoding: 8bit\r\n\r\n")
+		msg.WriteString(item.HTMLBody)
+		msg.WriteString("\r\n")
+		msg.WriteString(fmt.Sprintf("--%s--\r\n", boundary))
+
+		if connErr := ensureConnected(); connErr != nil {
+			results[idx] = connErr
+			continue
+		}
+
+		sendErr := sendOneOnClient(client, conn, cleanTo, []byte(msg.String()))
+		if sendErr != nil {
+			var protoErr *textproto.Error
+			// Nếu SMTP trả mã lỗi giao thức (vd 550 sai người nhận), phiên TCP vẫn khỏe -> giữ nguyên kết nối cho thư tiếp theo
+			if errors.As(sendErr, &protoErr) || errors.Is(sendErr, context.Canceled) || errors.Is(sendErr, context.DeadlineExceeded) {
+				results[idx] = sendErr
+				continue
+			}
+			// Thử kết nối lại 1 lần chỉ khi kết nối TCP bị ngắt bất ngờ giữa chừng
+			_ = client.Close()
+			client = nil
+			conn = nil
+			if reopenErr := ensureConnected(); reopenErr == nil {
+				sendErr = sendOneOnClient(client, conn, cleanTo, []byte(msg.String()))
+			}
+		}
+		results[idx] = sendErr
+	}
+
+	return results
 }
 
 // wrapEmailTemplate bọc nội dung thông báo trong khung HTML học thuật OpenResearch STU thống nhất
@@ -353,4 +455,100 @@ func GenerateTemporaryPassword(length int) (string, error) {
 		buf[i], buf[j] = buf[j], buf[i]
 	}
 	return string(buf), nil
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Gửi Email thông báo Lời mời tham gia Dự án Nghiên cứu
+// - Cách hoạt động : Escape HTML toàn bộ tên dự án, mã dự án và tên người mời,
+//                    bọc trong template học thuật OpenResearch STU rồi gửi qua SMTP
+// - Lưu ý          : Gọi bất đồng bộ ở nền (best-effort) không chặn thao tác mời
+// --------------------------------------------------------------------------
+func SendProjectInvitationEmail(ctx context.Context, toEmail string, inviteeName string, inviterName string, projectCode string, projectName string) error {
+	subject := fmt.Sprintf("[OpenResearch] Lời mời tham gia dự án %s", strings.TrimSpace(projectCode))
+	plain := fmt.Sprintf(
+		"Xin chào %s,\n\n%s vừa mời bạn tham gia dự án nghiên cứu \"%s\" (%s) trên hệ thống OpenResearch.\nVui lòng đăng nhập vào hệ thống và kiểm tra mục Lời mời dự án để Chấp nhận hoặc Từ chối.",
+		inviteeName, inviterName, projectName, projectCode,
+	)
+	bodyHTML := fmt.Sprintf(`
+      <p><strong>%s</strong> vừa gửi cho bạn lời mời cộng tác trong dự án nghiên cứu sau:</p>
+      <div style="margin:16px 0;padding:14px 18px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;">
+        <div style="font-size:12px;color:#5138d6;font-weight:700;margin-bottom:4px;">%s</div>
+        <div style="font-size:15px;font-weight:700;color:#0f172a;">%s</div>
+      </div>
+      <p style="margin-bottom:0;color:#475569;font-size:13px;">Hãy đăng nhập vào <strong>OpenResearch</strong> và mở mục <em>Lời mời tham gia dự án</em> để xác nhận tham gia.</p>`,
+		html.EscapeString(inviterName), html.EscapeString(projectCode), html.EscapeString(projectName),
+	)
+	return SendEmail(ctx, toEmail, subject, wrapEmailTemplate("Lời mời tham gia dự án nghiên cứu", inviteeName, bodyHTML), plain)
+}
+
+// BuildTaskAssignedEmail tạo EmailMessage thông báo giao việc (dùng chung cho gửi lẻ và gửi lô)
+func BuildTaskAssignedEmail(toEmail string, assigneeName string, projectCode string, projectName string, taskTitle string, dueDate string, priorityLabel string, assignerName string) EmailMessage {
+	subject := fmt.Sprintf("[OpenResearch] Công việc mới trong %s: %s", strings.TrimSpace(projectCode), strings.TrimSpace(taskTitle))
+	plain := fmt.Sprintf(
+		"Xin chào %s,\n\n%s vừa phân công cho bạn công việc mới trong dự án %s (%s):\n- Công việc: %s\n- Độ ưu tiên: %s\n- Hạn hoàn thành: %s\n\nVui lòng truy cập bảng Kanban của dự án để theo dõi và cập nhật tiến độ.",
+		assigneeName, assignerName, projectName, projectCode, taskTitle, priorityLabel, dueDate,
+	)
+	bodyHTML := fmt.Sprintf(`
+      <p><strong>%s</strong> vừa phân công cho bạn một công việc mới trong dự án <strong>%s — %s</strong>:</p>
+      <div style="margin:16px 0;padding:14px 18px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;">
+        <div style="font-size:15px;font-weight:700;color:#0f172a;margin-bottom:8px;">%s</div>
+        <div style="font-size:13px;color:#334155;">Mức độ ưu tiên: <strong>%s</strong></div>
+        <div style="font-size:13px;color:#334155;">Hạn hoàn thành: <strong>%s</strong></div>
+      </div>
+      <p style="margin-bottom:0;color:#475569;font-size:13px;">Hãy mở tab <em>Công việc (Kanban)</em> của dự án để xem danh sách bước thực hiện và trao đổi cùng nhóm.</p>`,
+		html.EscapeString(assignerName), html.EscapeString(projectCode), html.EscapeString(projectName),
+		html.EscapeString(taskTitle), html.EscapeString(priorityLabel), html.EscapeString(dueDate),
+	)
+	return EmailMessage{
+		To:        toEmail,
+		Subject:   subject,
+		HTMLBody:  wrapEmailTemplate("Thông báo giao công việc mới", assigneeName, bodyHTML),
+		PlainBody: plain,
+	}
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Gửi Email thông báo Phân công Công việc mới trên bảng Kanban
+// - Cách hoạt động : Thông tin rõ dự án, tên công việc, độ ưu tiên và hạn chót
+// - Lưu ý          : Chạy best-effort không làm gián đoạn giao dịch tạo công việc
+// --------------------------------------------------------------------------
+func SendTaskAssignedEmail(ctx context.Context, toEmail string, assigneeName string, projectCode string, projectName string, taskTitle string, dueDate string, priorityLabel string, assignerName string) error {
+	m := BuildTaskAssignedEmail(toEmail, assigneeName, projectCode, projectName, taskTitle, dueDate, priorityLabel, assignerName)
+	return SendEmail(ctx, m.To, m.Subject, m.HTMLBody, m.PlainBody)
+}
+
+// BuildTaskDeadlineReminderEmail tạo EmailMessage nhắc hạn 3 cấp (dùng chung cho gửi lẻ và gửi lô)
+func BuildTaskDeadlineReminderEmail(toEmail string, assigneeName string, projectCode string, projectName string, taskTitle string, dueDate string, deadlineLabel string) EmailMessage {
+	subject := fmt.Sprintf("[OpenResearch] Nhắc hạn (%s) — %s", strings.TrimSpace(deadlineLabel), strings.TrimSpace(taskTitle))
+	plain := fmt.Sprintf(
+		"Xin chào %s,\n\nCông việc của bạn trong dự án %s (%s) đang cần chú ý tiến độ:\n- Công việc: %s\n- Hạn chót: %s\n- Tình trạng hạn: %s\n\nVui lòng đăng nhập OpenResearch để cập nhật trạng thái hoặc nộp kết quả nghiệm thu.",
+		assigneeName, projectName, projectCode, taskTitle, dueDate, deadlineLabel,
+	)
+	bodyHTML := fmt.Sprintf(`
+      <p>Công việc bạn đang phụ trách trong dự án <strong>%s — %s</strong> cần được ưu tiên xử lý:</p>
+      <div style="margin:16px 0;padding:14px 18px;background:#fff7ed;border:1px solid #fdba74;border-radius:10px;">
+        <div style="font-size:15px;font-weight:700;color:#9a3412;margin-bottom:8px;">%s</div>
+        <div style="font-size:13px;color:#7c2d12;">Tình trạng: <strong>%s</strong></div>
+        <div style="font-size:13px;color:#7c2d12;">Hạn chót: <strong>%s</strong></div>
+      </div>
+      <p style="margin-bottom:0;color:#475569;font-size:13px;">Hãy mở bảng Kanban của dự án để hoàn tất công việc nhỏ hoặc chuyển sang <em>Chờ nghiệm thu</em>.</p>`,
+		html.EscapeString(projectCode), html.EscapeString(projectName),
+		html.EscapeString(taskTitle), html.EscapeString(deadlineLabel), html.EscapeString(dueDate),
+	)
+	return EmailMessage{
+		To:        toEmail,
+		Subject:   subject,
+		HTMLBody:  wrapEmailTemplate("Nhắc nhở hạn hoàn thành công việc", assigneeName, bodyHTML),
+		PlainBody: plain,
+	}
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Gửi Email Nhắc hạn 3 cấp cho Công việc Sắp đến hạn / Hôm nay / Quá hạn
+// - Cách hoạt động : Hiển thị rõ nhãn cảnh báo hạn (OVERDUE / DUE_TODAY / DUE_SOON)
+// - Lưu ý          : Dùng chung cho nút nhắc thủ công của Chủ nhiệm và worker 6 giờ
+// --------------------------------------------------------------------------
+func SendTaskDeadlineReminderEmail(ctx context.Context, toEmail string, assigneeName string, projectCode string, projectName string, taskTitle string, dueDate string, deadlineLabel string) error {
+	m := BuildTaskDeadlineReminderEmail(toEmail, assigneeName, projectCode, projectName, taskTitle, dueDate, deadlineLabel)
+	return SendEmail(ctx, m.To, m.Subject, m.HTMLBody, m.PlainBody)
 }

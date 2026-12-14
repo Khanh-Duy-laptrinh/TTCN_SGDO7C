@@ -1,0 +1,257 @@
+/* ==========================================================================
+   Document Visibility Picker & Modal (2A — Phân quyền tài liệu 3 cấp)
+   ========================================================================== */
+
+.doc-vis-selector {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.doc-vis-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+.doc-vis-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.7rem 0.75rem;
+  border-radius: 0.65rem;
+  border: 1.5px solid #e2e8f0;
+  background-color: #ffffff;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.doc-vis-card:hover:not(.is-disabled) {
+  border-color: #c7d2fe;
+  background-color: #fafaff;
+}
+
+.doc-vis-card.is-selected {
+  border-color: #5138d6;
+  background-color: #f5f3ff;
+  box-shadow: 0 2px 8px rgba(81, 56, 214, 0.12);
+}
+
+.doc-vis-card.is-disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.doc-vis-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.doc-vis-card-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.doc-vis-card-title-wrap .material-symbols-outlined {
+  font-size: 16px;
+  color: #5138d6;
+}
+
+.doc-vis-radio {
+  accent-color: #5138d6;
+  margin: 0;
+}
+
+.doc-vis-card-desc {
+  margin: 0;
+  font-size: 0.725rem;
+  line-height: 1.4;
+  color: #64748b;
+}
+
+/* Danh sách thành viên được phép xem khi chọn RESTRICTED */
+.doc-vis-members-box {
+  border: 1px solid #e2e8f0;
+  border-radius: 0.65rem;
+  background-color: #f8fafc;
+  padding: 0.65rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.doc-vis-members-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.doc-vis-members-title {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: #334155;
+}
+
+.doc-vis-members-quick-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.doc-vis-quick-btn {
+  border: none;
+  background: transparent;
+  padding: 0.15rem 0.35rem;
+  border-radius: 0.3rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #5138d6;
+  cursor: pointer;
+}
+
+.doc-vis-quick-btn:hover:not(:disabled) {
+  background-color: #ede9fe;
+}
+
+.doc-vis-members-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.45rem;
+  max-height: 185px;
+  overflow-y: auto;
+  padding-right: 0.15rem;
+}
+
+.doc-vis-member-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 0.55rem;
+  border-radius: 0.5rem;
+  border: 1px solid #e2e8f0;
+  background-color: #ffffff;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.doc-vis-member-item.is-checked {
+  border-color: #a5b4fc;
+  background-color: #eef2ff;
+}
+
+.doc-vis-member-item.is-locked {
+  cursor: default;
+  background-color: #f1f5f9;
+}
+
+.doc-vis-member-checkbox {
+  accent-color: #5138d6;
+  flex-shrink: 0;
+}
+
+.doc-vis-member-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 0.65rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.doc-vis-member-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.doc-vis-member-name {
+  font-size: 0.775rem;
+  font-weight: 600;
+  color: #1e293b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-vis-member-sub {
+  font-size: 0.675rem;
+  color: #64748b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-vis-modal-card {
+  max-width: 650px;
+  max-height: 90vh;
+  background-color: #ffffff;
+}
+
+.doc-vis-modal-body {
+  padding: 1.15rem 1.35rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  overflow-y: auto;
+}
+
+.doc-vis-doc-summary {
+  padding: 0.75rem 0.9rem;
+  border-radius: 0.65rem;
+  background-color: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.doc-vis-doc-title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.4;
+}
+
+.doc-vis-doc-meta {
+  margin: 0.25rem 0 0;
+  font-size: 0.75rem;
+  color: #64748b;
+}
+
+.doc-vis-error-banner {
+  padding: 0.6rem 0.8rem;
+  border-radius: 0.5rem;
+  background-color: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 0.78rem;
+  font-weight: 500;
+}
+
+.doc-vis-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.65rem;
+  padding: 0.9rem 1.35rem;
+  border-top: 1px solid #e2e8f0;
+  background-color: #f8fafc;
+}
+
+@media (max-width: 720px) {
+  .doc-vis-cards,
+  .doc-vis-members-list {
+    grid-template-columns: 1fr;
+  }
+}

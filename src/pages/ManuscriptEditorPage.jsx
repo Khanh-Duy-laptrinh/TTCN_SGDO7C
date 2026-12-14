@@ -15,11 +15,30 @@ import { API_BASE } from "../context/features/useProjectFeature";
 import { PAPER_STATUS_OPTIONS } from "../context/features/useManuscriptFeature";
 import { normalizeDocumentRecord } from "../utils/academic";
 import {
+  buildMemberColorMap,
+  buildMemberDisplayNameMap,
+  getMemberColor,
+  getMemberDisplayName,
+  getMemberInitials,
+} from "../utils/memberColors";
+import {
   CitationRuntimeContext,
   extractTipTapStructure,
 } from "../components/editor/citationContext";
 import { CitationNode } from "../components/editor/extensions/CitationNode";
 import { FormulaNode } from "../components/editor/extensions/FormulaNode";
+import {
+  AiSuggestionNode,
+  buildInlineNodesFromSuggestion,
+  extractTextWithCitationMarkers,
+  findParagraphMatchRange,
+} from "../components/editor/extensions/AiSuggestionNode";
+import {
+  IntegrityHighlightExtension,
+  applyIntegrityHighlights,
+  findIntegrityMatchPosition,
+  normalizeIntegrityNeedle,
+} from "../components/editor/extensions/IntegrityHighlightPlugin";
 import { EditorToolbar } from "../components/editor/EditorToolbar";
 import { ManuscriptBibliography } from "../components/editor/ManuscriptBibliography";
 import "../styles/pages/ManuscriptEditorPage.css";
@@ -83,6 +102,8 @@ const EDITOR_EXTENSIONS = [
   }),
   CitationNode,
   FormulaNode,
+  AiSuggestionNode,
+  IntegrityHighlightExtension,
 ];
 
 // --------------------------------------------------------------------------
@@ -113,6 +134,11 @@ const ManuscriptEditorPage = () => {
     setAiScope,
     setAiSuggestions,
     sendAiMessage,
+    registerEditorAiBridge,
+    clearEditorAiBridge,
+    startIntegrityCheck,
+    fetchIntegrityChecks,
+    fetchIntegrityCheckDetail,
   } = useApp();
 
   const [detail, setDetail] = useState(location.state?.initialDetail || null);
@@ -126,7 +152,18 @@ const ManuscriptEditorPage = () => {
   const [rightPanelOpen, setRightPanelOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1100 : true,
   );
-  const [rightTab, setRightTab] = useState("references"); // "references" | "versions"
+  const [rightTab, setRightTab] = useState("references"); // "references" | "versions" | "integrity"
+  const [integrityChecks, setIntegrityChecks] = useState([]);
+  const [selectedIntegrityCheckId, setSelectedIntegrityCheckId] = useState(null);
+  const [integrityLoading, setIntegrityLoading] = useState(false);
+  const [integrityRunning, setIntegrityRunning] = useState(false);
+  const [integrityError, setIntegrityError] = useState("");
+  const [integrityScope, setIntegrityScope] = useState("PROJECT"); // "PROJECT" | "PROJECT_AND_SYSTEM"
+  const [integritySourceFilter, setIntegritySourceFilter] = useState("ALL"); // "ALL" | "UNCITED" | "PAPER" | "REFERENCE"
+  const [integrityShowAllSources, setIntegrityShowAllSources] = useState(false);
+  const [integrityHighlightEnabled, setIntegrityHighlightEnabled] = useState(true);
+  const [activeIntegrityExcerpt, setActiveIntegrityExcerpt] = useState("");
+  const [expandedSourceCompare, setExpandedSourceCompare] = useState({});
   const [printPreview, setPrintPreview] = useState(false);
   const [referenceFilter, setReferenceFilter] = useState("all"); // "all" | "cited" | "uncited"
   const [refSearchTerm, setRefSearchTerm] = useState("");
@@ -183,6 +220,122 @@ const ManuscriptEditorPage = () => {
   const [latexActiveTab, setLatexActiveTab] = useState("main");
   const [latexPreviewData, setLatexPreviewData] = useState(null);
 
+  // Cộng tác an toàn (Phương án B1 + 1A): Khóa phiên bản lạc quan (409) & Floating Avatar Presence Dock
+  const [conflictModalOpen, setConflictModalOpen] = useState(false);
+  const [conflictMessage, setConflictMessage] = useState("");
+  const [resolvingConflict, setResolvingConflict] = useState(false);
+  const [presencePeers, setPresencePeers] = useState([]);
+  const [presenceDockExpanded, setPresenceDockExpanded] = useState(false);
+  const [presenceDockCorner, setPresenceDockCorner] = useState("bottom-left");
+  const activeVersionIdRef = useRef(0);
+  activeVersionIdRef.current = Number(activeVersionId) || 0;
+  const baseRevisionRef = useRef("");
+
+  const integrityPollingRef = useRef(null);
+  const activeIntegrityCtxRef = useRef("");
+  activeIntegrityCtxRef.current = `${projectId}:${paperId}:${activeVersionId}`;
+
+  const clearIntegrityPolling = useCallback(() => {
+    if (integrityPollingRef.current) {
+      clearTimeout(integrityPollingRef.current);
+      integrityPollingRef.current = null;
+    }
+  }, []);
+
+  const upsertIntegrityCheck = useCallback((nextCheck) => {
+    if (!nextCheck?.id) return;
+    setIntegrityChecks((prev) => {
+      const filtered = prev.filter((item) => item.id !== nextCheck.id);
+      return [nextCheck, ...filtered].slice(0, 20);
+    });
+    setSelectedIntegrityCheckId(nextCheck.id);
+  }, []);
+
+  const pollIntegrityCheckUntilDone = useCallback(
+    (targetProjectId, targetPaperId, targetVersionId, checkId, attempt = 0) => {
+      clearIntegrityPolling();
+      const expectedCtx = `${targetProjectId}:${targetPaperId}:${targetVersionId}`;
+      if (activeIntegrityCtxRef.current !== expectedCtx) return;
+      if (attempt >= 45) {
+        setIntegrityRunning(false);
+        showToast("Quá trình kiểm tra kéo dài hơn dự kiến, vui lòng bấm tải lại báo cáo.", "info");
+        return;
+      }
+      integrityPollingRef.current = setTimeout(async () => {
+        if (activeIntegrityCtxRef.current !== expectedCtx) return;
+        try {
+          const item = await fetchIntegrityCheckDetail(targetProjectId, targetPaperId, checkId);
+          if (activeIntegrityCtxRef.current !== expectedCtx) return;
+          upsertIntegrityCheck(item);
+          if (item.status === "COMPLETED") {
+            setIntegrityRunning(false);
+            setIntegrityHighlightEnabled(true);
+            showToast(
+              `Hoàn tất kiểm tra tương đồng: ${Number(item.result?.overall_score ?? item.score ?? 0).toFixed(2)}% toàn bài.`,
+              "success",
+            );
+            return;
+          }
+          if (item.status === "FAILED") {
+            setIntegrityRunning(false);
+            const errMsg = item.error_text || "Kiểm tra tương đồng thất bại.";
+            setIntegrityError(errMsg);
+            showToast(errMsg, "error");
+            return;
+          }
+          pollIntegrityCheckUntilDone(targetProjectId, targetPaperId, targetVersionId, checkId, attempt + 1);
+        } catch (err) {
+          if (activeIntegrityCtxRef.current !== expectedCtx) return;
+          setIntegrityRunning(false);
+          const message = err instanceof Error ? err.message : "Không thể theo dõi tiến trình kiểm tra tương đồng.";
+          setIntegrityError(message);
+        }
+      }, 700);
+    },
+    [clearIntegrityPolling, fetchIntegrityCheckDetail, showToast, upsertIntegrityCheck],
+  );
+
+  const loadIntegrityChecks = useCallback(
+    async (versionId = activeVersionId) => {
+      if (!projectId || !paperId || !versionId) return;
+      const expectedCtx = `${projectId}:${paperId}:${versionId}`;
+      clearIntegrityPolling();
+      setIntegrityRunning(false);
+      setIntegrityLoading(true);
+      setIntegrityError("");
+      setActiveIntegrityExcerpt("");
+      setIntegritySourceFilter("ALL");
+      setIntegrityShowAllSources(false);
+      try {
+        const list = await fetchIntegrityChecks(projectId, paperId, versionId);
+        if (activeIntegrityCtxRef.current !== expectedCtx) return;
+        setIntegrityChecks(list);
+        if (list.length > 0) {
+          setSelectedIntegrityCheckId((prevId) =>
+            list.some((item) => item.id === prevId) ? prevId : list[0].id,
+          );
+          const pendingItem = list.find(
+            (item) => item.status === "PENDING" || item.status === "PROCESSING",
+          );
+          if (pendingItem) {
+            setIntegrityRunning(true);
+            pollIntegrityCheckUntilDone(projectId, paperId, versionId, pendingItem.id, 0);
+          }
+        } else {
+          setSelectedIntegrityCheckId(null);
+        }
+      } catch (err) {
+        if (activeIntegrityCtxRef.current !== expectedCtx) return;
+        setIntegrityError(err instanceof Error ? err.message : "Không thể tải báo cáo tương đồng.");
+      } finally {
+        if (activeIntegrityCtxRef.current === expectedCtx) {
+          setIntegrityLoading(false);
+        }
+      }
+    },
+    [activeVersionId, clearIntegrityPolling, fetchIntegrityChecks, paperId, pollIntegrityCheckUntilDone, projectId],
+  );
+
   // Cờ ngăn vòng lặp auto-save khi vừa nạp nội dung từ server vào editor
   const isHydratingRef = useRef(false);
   const isSavingRef = useRef(false);
@@ -233,6 +386,8 @@ const ManuscriptEditorPage = () => {
   });
 
   // Đồng bộ danh sách tài liệu tham khảo của dự án từ response API sang Map để tra cứu nhanh O(1)
+  // Lưu ý: refDocMap giữ cả tài liệu đã trích dẫn bị RESTRICTED (dạng masked) để không vỡ Bibliography [1],
+  // còn selectableProjectRefs ẩn chúng khỏi danh sách chọn chèn trích dẫn mới.
   const normalizedProjectRefs = useMemo(() => {
     const rawRefs = detail?.project_references || [];
     return rawRefs.map((ref) =>
@@ -240,9 +395,35 @@ const ManuscriptEditorPage = () => {
         ...(ref.document || ref),
         in_system: true,
         reference_id: ref.reference_id,
+        restricted_mask: Boolean(ref.restricted_mask ?? ref.document?.restricted_mask),
       }),
     );
   }, [detail?.project_references]);
+
+  const selectableProjectRefs = useMemo(
+    () => normalizedProjectRefs.filter((p) => !p.restrictedMask),
+    [normalizedProjectRefs],
+  );
+
+  const presenceRoster = useMemo(() => {
+    const members = Array.isArray(detail?.project_members)
+      ? detail.project_members
+      : [];
+    const seen = new Set(members.map((m) => String(m?.user_id ?? m?.id)));
+    const extraPeers = (presencePeers || []).filter(
+      (p) => !seen.has(String(p.user_id)),
+    );
+    return [...members, ...extraPeers];
+  }, [detail?.project_members, presencePeers]);
+
+  const presenceColorMap = useMemo(
+    () => buildMemberColorMap(presenceRoster),
+    [presenceRoster],
+  );
+  const presenceDisplayNameMap = useMemo(
+    () => buildMemberDisplayNameMap(presenceRoster),
+    [presenceRoster],
+  );
 
   const refDocMap = useMemo(() => {
     const map = new Map();
@@ -283,6 +464,9 @@ const ManuscriptEditorPage = () => {
       });
       setActiveVersionId(Number(ver.id || 0));
       setActiveVersionNumber(Number(ver.version_number || 1));
+      baseRevisionRef.current = String(ver.revision_token || "");
+      setConflictModalOpen(false);
+      setConflictMessage("");
       dirtySeqRef.current = 0;
       setDirtySeq(0);
       setSaveErrorMsg("");
@@ -365,14 +549,26 @@ const ManuscriptEditorPage = () => {
   );
 
   useEffect(() => {
+    clearIntegrityPolling();
+    setIntegrityRunning(false);
+    setIntegrityChecks([]);
+    setSelectedIntegrityCheckId(null);
+    setIntegrityError("");
+    setActiveIntegrityExcerpt("");
     setPrintPreview(false);
     setActiveVersionId(0);
     appliedEditorKeyRef.current = "";
     setDetail(location.state?.initialDetail || null);
     fetchPaperWorkspace();
-  }, [projectId, paperId]);
+    return () => clearIntegrityPolling();
+  }, [projectId, paperId, clearIntegrityPolling]);
 
-  // Nếu editor khởi tạo sau khi đã có state detail (từ Router state) -> nạp ngay vào TipTap
+  useEffect(() => {
+    if (activeVersionId > 0) {
+      loadIntegrityChecks(activeVersionId);
+    }
+  }, [activeVersionId, loadIntegrityChecks]);
+
   useEffect(() => {
     const ver = detail?.active_version;
     const expectedKey = ver
@@ -413,11 +609,12 @@ const ManuscriptEditorPage = () => {
       projectCode,
       projectName: detail?.project_name || "",
       paperId: Number(paperId),
+      versionId: activeVersionId > 0 ? Number(activeVersionId) : null,
     });
     setAiSuggestions([
       "Đánh giá bản thảo hiện tại đã đạt chuẩn bài báo khoa học chưa",
+      "Gợi ý viết lại đoạn mở đầu sao cho mạch lạc và học thuật hơn",
       "Gợi ý bài báo trong dự án phù hợp nhất để chèn thêm trích dẫn",
-      "Nhận xét bố cục và kiểm tra độ dài Abstract hiện tại",
     ]);
   }, [
     paperTitle,
@@ -425,6 +622,7 @@ const ManuscriptEditorPage = () => {
     detail?.project_name,
     projectId,
     paperId,
+    activeVersionId,
     setAiContext,
     setAiScope,
     setAiSuggestions,
@@ -448,6 +646,16 @@ const ManuscriptEditorPage = () => {
   const persistVersionContent = useCallback(
     async ({ isAutoSave = false, customSummary = "", showFeedback = false } = {}) => {
       if (!canEdit || !activeVersionId || !editor) return false;
+      if (docStructure.pendingAiCount > 0) {
+        if (!isAutoSave || showFeedback) {
+          document.querySelector(".editor-ai-sug-box")?.scrollIntoView({ behavior: "smooth", block: "center" });
+          showToast(
+            `Còn ${docStructure.pendingAiCount} đoạn gợi ý AI đang bôi vàng — hãy bấm ✓ hoặc ✕ trước khi lưu.`,
+            "info",
+          );
+        }
+        return false;
+      }
       if (isSavingRef.current) return false;
 
       const contentObj = latestPayloadRef.current || buildContentPayload();
@@ -467,13 +675,32 @@ const ManuscriptEditorPage = () => {
               content: contentObj,
               change_summary: customSummary,
               is_auto_save: isAutoSave,
+              base_revision: baseRevisionRef.current,
             }),
           },
         );
         const data = await res.json().catch(() => ({}));
+        if (res.status === 409) {
+          if (autoSaveTimerRef.current) {
+            clearTimeout(autoSaveTimerRef.current);
+            autoSaveTimerRef.current = null;
+          }
+          const conflictText =
+            data.message ||
+            "Phiên bản này vừa được thành viên khác cập nhật. Vui lòng chọn Lưu tách mốc mới hoặc Tải lại bản mới nhất.";
+          setSaveErrorMsg(conflictText);
+          setSaveState("error");
+          setConflictMessage(conflictText);
+          setConflictModalOpen(true);
+          return false;
+        }
         if (!res.ok) {
           throw new Error(data.message || "Không thể lưu nội dung bản thảo.");
         }
+        if (data?.revision_token) {
+          baseRevisionRef.current = String(data.revision_token);
+        }
+        setConflictModalOpen(false);
         setSaveErrorMsg("");
         const now = new Date();
         setLastSavedTime(
@@ -546,14 +773,211 @@ const ManuscriptEditorPage = () => {
         isSavingRef.current = false;
       }
     },
-    [canEdit, activeVersionId, editor, buildContentPayload, projectId, paperId, showToast],
+    [canEdit, activeVersionId, editor, docStructure.pendingAiCount, buildContentPayload, projectId, paperId, showToast],
   );
 
   persistVersionContentRef.current = persistVersionContent;
 
-  // Tự động lưu nháp sau 1.5 giây kể từ lần gõ cuối cùng (Debounce ổn định, không bị reset bởi re-render)
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Kiểm tra tương đồng nội bộ đúng với nội dung trên trình soạn thảo
+  // - Cách hoạt động : Chặn khi còn đề xuất AI bôi vàng (Rule 10), lưu phần dirty nếu
+  //                    đang được phép sửa, khởi chạy job bất đồng bộ & polling trạng thái
+  // - Lưu ý          : Giữ nguyên lịch sử kiểm tra cũ và không gửi bài ra Internet
+  // --------------------------------------------------------------------------
+  const handleIntegrityCheck = useCallback(
+    async ({ force = false, scopeOverride } = {}) => {
+      if (!activeVersionId || integrityRunning) return;
+      if (docStructure.pendingAiCount > 0) {
+        document.querySelector(".editor-ai-sug-box")?.scrollIntoView({ behavior: "smooth", block: "center" });
+        showToast(
+          `Còn ${docStructure.pendingAiCount} đoạn gợi ý AI đang bôi vàng — hãy bấm ✓ hoặc ✕ trước khi kiểm tra tương đồng.`,
+          "info",
+        );
+        return;
+      }
+
+      clearIntegrityPolling();
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      setIntegrityRunning(true);
+      setIntegrityError("");
+      setActiveIntegrityExcerpt("");
+      setIntegrityShowAllSources(false);
+
+      try {
+        if (canEdit && saveState === "dirty") {
+          const saved = await persistVersionContent({
+            isAutoSave: false,
+            customSummary: "Lưu trước khi kiểm tra tương đồng",
+          });
+          if (!saved) {
+            throw new Error("Không thể lưu nội dung trước khi kiểm tra tương đồng.");
+          }
+        }
+        const targetScope = scopeOverride || integrityScope;
+        const result = await startIntegrityCheck(projectId, paperId, {
+          versionId: activeVersionId,
+          scope: targetScope,
+          force,
+        });
+        upsertIntegrityCheck(result);
+        setRightPanelOpen(true);
+        setRightTab("integrity");
+
+        if (result.status === "COMPLETED") {
+          setIntegrityRunning(false);
+          setIntegrityHighlightEnabled(true);
+          showToast(
+            force
+              ? "Đã hoàn tất kiểm tra tương đồng nội bộ."
+              : `Báo cáo tương đồng sẵn sàng (${Number(result.result?.overall_score ?? result.score ?? 0).toFixed(2)}%).`,
+            "success",
+          );
+        } else if (result.status === "FAILED") {
+          setIntegrityRunning(false);
+          const errMsg = result.error_text || "Kiểm tra tương đồng thất bại.";
+          setIntegrityError(errMsg);
+          showToast(errMsg, "error");
+        } else {
+          pollIntegrityCheckUntilDone(projectId, paperId, activeVersionId, result.id, 0);
+        }
+      } catch (err) {
+        setIntegrityRunning(false);
+        const message = err instanceof Error ? err.message : "Kiểm tra tương đồng thất bại.";
+        setIntegrityError(message);
+        showToast(message, "error");
+      }
+    },
+    [
+      activeVersionId,
+      canEdit,
+      clearIntegrityPolling,
+      docStructure.pendingAiCount,
+      integrityRunning,
+      integrityScope,
+      paperId,
+      persistVersionContent,
+      pollIntegrityCheckUntilDone,
+      projectId,
+      saveState,
+      showToast,
+      startIntegrityCheck,
+      upsertIntegrityCheck,
+    ],
+  );
+
+  const activeIntegrityCheck = useMemo(() => {
+    if (!integrityChecks.length) return null;
+    return integrityChecks.find((c) => c.id === selectedIntegrityCheckId) || integrityChecks[0];
+  }, [integrityChecks, selectedIntegrityCheckId]);
+
+  const activeIntegritySources = useMemo(() => {
+    const rawSources = activeIntegrityCheck?.result?.sources || [];
+    if (integritySourceFilter === "ALL") return rawSources;
+    if (integritySourceFilter === "UNCITED") {
+      return rawSources.filter((src) => src.type !== "PAPER" && !src.is_cited);
+    }
+    if (integritySourceFilter === "PAPER") {
+      return rawSources.filter((src) => src.type === "PAPER");
+    }
+    return rawSources.filter((src) => src.type !== "PAPER");
+  }, [activeIntegrityCheck, integritySourceFilter]);
+
+  const visibleIntegritySources = useMemo(() => {
+    if (integrityShowAllSources) return activeIntegritySources;
+    return activeIntegritySources.slice(0, 8);
+  }, [activeIntegritySources, integrityShowAllSources]);
+
+  const activeIntegritySnippets = useMemo(() => {
+    const snippets = [];
+    visibleIntegritySources.forEach((src) => {
+      if (Array.isArray(src.matches) && src.matches.length > 0) {
+        src.matches.forEach((m) => {
+          if (m?.draft_excerpt) snippets.push(m.draft_excerpt);
+        });
+      } else if (Array.isArray(src.excerpts)) {
+        src.excerpts.forEach((ex) => {
+          if (ex) snippets.push(ex);
+        });
+      }
+    });
+    return snippets;
+  }, [visibleIntegritySources]);
+
+  // Đồng bộ lớp tô sáng ProseMirror Decoration (tạm thời, không biến đổi JSON lưu trữ hay PDF)
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const shouldShow =
+      rightPanelOpen &&
+      rightTab === "integrity" &&
+      !printPreview &&
+      integrityHighlightEnabled &&
+      activeIntegrityCheck?.status === "COMPLETED";
+
+    if (!shouldShow) {
+      applyIntegrityHighlights(editor, [], "");
+      return;
+    }
+
+    applyIntegrityHighlights(editor, activeIntegritySnippets, activeIntegrityExcerpt);
+  }, [
+    editor,
+    rightPanelOpen,
+    rightTab,
+    printPreview,
+    integrityHighlightEnabled,
+    activeIntegrityCheck,
+    activeIntegritySnippets,
+    activeIntegrityExcerpt,
+  ]);
+
+  const handleLocateIntegrityMatch = useCallback(
+    (draftExcerpt) => {
+      if (!draftExcerpt) return;
+      setIntegrityHighlightEnabled(true);
+      setActiveIntegrityExcerpt(draftExcerpt);
+
+      if (editor && !editor.isDestroyed) {
+        const foundPos = findIntegrityMatchPosition(editor.state.doc, draftExcerpt);
+        if (foundPos !== null) {
+          const nextSnippets = activeIntegritySnippets.includes(draftExcerpt)
+            ? activeIntegritySnippets
+            : [draftExcerpt, ...activeIntegritySnippets];
+          applyIntegrityHighlights(editor, nextSnippets, draftExcerpt);
+          requestAnimationFrame(() => {
+            const focusedEl = document.querySelector(".editor-paper-sheet .editor-integrity-match-hl.is-focused");
+            if (focusedEl) {
+              focusedEl.scrollIntoView({ behavior: "smooth", block: "center" });
+              return;
+            }
+            const domAt = editor.view.domAtPos(foundPos);
+            const targetEl = domAt?.node instanceof HTMLElement ? domAt.node : domAt?.node?.parentElement;
+            targetEl?.scrollIntoView({ behavior: "smooth", block: "center" });
+          });
+          return;
+        }
+      }
+
+      const normAbs = normalizeIntegrityNeedle(headerMeta.abstract);
+      const normEx = normalizeIntegrityNeedle(draftExcerpt);
+      if (normAbs && normEx && normAbs.includes(normEx)) {
+        abstractTextareaRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+        abstractTextareaRef.current?.focus();
+        showToast("Đoạn tương đồng nằm trong mục Tóm tắt (Abstract).", "info");
+        return;
+      }
+
+      showToast("Đoạn văn này vừa thay đổi so với báo cáo. Hãy bấm Kiểm tra lại để cập nhật vị trí.", "info");
+    },
+    [activeIntegritySnippets, editor, headerMeta.abstract, showToast],
+  );
+
+  // Tự động lưu nháp sau 1.5 giây kể từ lần gõ cuối cùng (tạm dừng khi còn khối AI chờ duyệt ✓/✕ hoặc đang có xung đột phiên bản)
   useEffect(() => {
     if (dirtySeq === 0 || !canEdit || !activeVersionId) return undefined;
+    if (docStructure.pendingAiCount > 0 || conflictModalOpen) return undefined;
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
 
     autoSaveTimerRef.current = setTimeout(() => {
@@ -567,7 +991,150 @@ const ManuscriptEditorPage = () => {
         autoSaveTimerRef.current = null;
       }
     };
-  }, [dirtySeq, canEdit, activeVersionId]);
+  }, [dirtySeq, canEdit, activeVersionId, docStructure.pendingAiCount, conflictModalOpen]);
+
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Heartbeat nhận diện đồng tác giả đang cùng mở bản thảo (12 giây/lần)
+  // - Cách hoạt động : Chỉ gửi khi tab đang hiển thị; cập nhật Floating Avatar Dock,
+  //                    đồng thời gửi tín hiệu action="leave" với keepalive khi rời trang
+  // - Lưu ý          : Hoạt động trên RAM server (TTL 35s), tự dọn tức thì khi unmount
+  // --------------------------------------------------------------------------
+  useEffect(() => {
+    if (!projectId || !paperId) return undefined;
+    let cancelled = false;
+
+    const sendLeave = () => {
+      try {
+        fetch(
+          `${API_BASE}/api/projects/${projectId}/papers/${paperId}/presence`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            keepalive: true,
+            body: JSON.stringify({
+              version_id: activeVersionIdRef.current,
+              action: "leave",
+            }),
+          },
+        ).catch(() => {});
+      } catch {
+        // Bỏ qua lỗi mạng khi trình duyệt đang đóng tab
+      }
+    };
+
+    const pingPresence = async () => {
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+        return;
+      }
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/projects/${projectId}/papers/${paperId}/presence`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({
+              version_id: activeVersionIdRef.current,
+            }),
+          },
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json().catch(() => ({}));
+        if (!cancelled && Array.isArray(data?.peers)) {
+          setPresencePeers(data.peers);
+        }
+      } catch {
+        // Không làm phiền người dùng nếu mất mạng tạm thời
+      }
+    };
+
+    pingPresence();
+    const intervalId = setInterval(pingPresence, 12000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        pingPresence();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", sendLeave);
+
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", sendLeave);
+      sendLeave();
+    };
+  }, [projectId, paperId]);
+
+  useEffect(() => {
+    if (!projectId || !paperId || !activeVersionId) return;
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+      return;
+    }
+    fetch(
+      `${API_BASE}/api/projects/${projectId}/papers/${paperId}/presence`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ version_id: Number(activeVersionId) || 0 }),
+      },
+    )
+      .then((res) => (res.ok ? res.json().catch(() => ({})) : null))
+      .then((data) => {
+        if (Array.isArray(data?.peers)) {
+          setPresencePeers(data.peers);
+        }
+      })
+      .catch(() => {});
+  }, [projectId, paperId, activeVersionId]);
+
+  const handleResolveConflictSaveAsNewVersion = async () => {
+    if (resolvingConflict || !activeVersionId) return;
+    const contentObj = latestPayloadRef.current || buildContentPayload();
+    if (!contentObj) return;
+    setResolvingConflict(true);
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/projects/${projectId}/papers/${paperId}/versions`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({
+            source_version_id: activeVersionId,
+            content: contentObj,
+            change_summary: `Tách từ v${activeVersionNumber} do chỉnh sửa đồng thời với đồng tác giả`,
+          }),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || "Không thể tách mốc phiên bản mới.");
+      }
+      setDetail(data);
+      appliedEditorKeyRef.current = "";
+      applyDetailToEditor(data);
+      setConflictModalOpen(false);
+      showToast(
+        `Đã lưu toàn bộ nội dung của bạn thành phiên bản mới v${data?.active_version?.version_number || ""}!`,
+        "success",
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Lỗi khi tách phiên bản mới.", "error");
+    } finally {
+      setResolvingConflict(false);
+    }
+  };
+
+  const handleResolveConflictReloadLatest = async () => {
+    setConflictModalOpen(false);
+    appliedEditorKeyRef.current = "";
+    await fetchPaperWorkspace(0);
+    showToast("Đã tải lại nội dung mới nhất từ máy chủ.", "info");
+  };
 
   // Hỗ trợ phím tắt Ctrl+S / Cmd+S (lưu) và Ctrl+P / Cmd+P (xuất PDF chuẩn A4)
   useEffect(() => {
@@ -648,14 +1215,14 @@ const ManuscriptEditorPage = () => {
     return () => clearEditorCitationBridge();
   }, [clearEditorCitationBridge]);
 
-  // Chuyển về Dự án (dừng auto-save chờ, lưu nhanh nếu còn thay đổi chưa lưu rồi luôn điều hướng)
+  // Chuyển về Dự án (dừng auto-save chờ, lưu nhanh nếu không còn đề xuất AI chưa duyệt rồi điều hướng)
   const handleBackToProject = async () => {
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
     }
     try {
-      if (canEdit) {
+      if (canEdit && docStructure.pendingAiCount === 0) {
         const cleanTitle = paperTitle.trim();
         if (cleanTitle.length >= 3 && cleanTitle !== (detail?.paper?.title || "")) {
           await updatePaperMeta(projectId, paperId, { title: cleanTitle }).catch(() => {});
@@ -776,6 +1343,11 @@ const ManuscriptEditorPage = () => {
   // Đóng gói mốc phiên bản mới (v2, v3...) trong bảng version
   const handleCreateSnapshot = async (e) => {
     e.preventDefault();
+    if (docStructure.pendingAiCount > 0) {
+      document.querySelector(".editor-ai-sug-box")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      showToast("Vui lòng duyệt hết các đoạn gợi ý AI (✓ hoặc ✕) trước khi đóng gói mốc phiên bản.", "info");
+      return;
+    }
     const summary = versionSummary.trim();
     if (summary.length < 2) {
       showToast("Vui lòng nhập mô tả ngắn gọn cho phiên bản mới.", "error");
@@ -925,6 +1497,16 @@ const ManuscriptEditorPage = () => {
     if (!clean) {
       editor.chain().focus().extendMarkRange("link").unsetLink().run();
     } else {
+      let parsedProtocol = "";
+      try {
+        parsedProtocol = new URL(clean).protocol;
+      } catch {
+        parsedProtocol = "";
+      }
+      if (parsedProtocol !== "http:" && parsedProtocol !== "https:") {
+        showToast("Liên kết phải bắt đầu bằng http:// hoặc https:// hợp lệ", "warning");
+        return;
+      }
       editor
         .chain()
         .focus()
@@ -936,23 +1518,372 @@ const ManuscriptEditorPage = () => {
     setLinkUrlInput("");
   };
 
-  // Gửi đoạn văn đang chọn hoặc đoạn hiện tại sang Trợ lý AI
+  // Thực thi 1 thao tác ✓ (Accept) hoặc ✕ (Reject) lên 1 node aiSuggestion trong Transaction ProseMirror
+  const applySingleSuggestionDecisionInTr = useCallback(
+    (tr, schema, pos, action) => {
+      const currentDoc = tr.doc;
+      const node = currentDoc.nodeAt(pos);
+      if (!node || node.type?.name !== "aiSuggestion") return false;
+
+      const $pos = currentDoc.resolve(pos);
+      const hasParentDepth = $pos.depth >= 1;
+      const parentPos = hasParentDepth ? $pos.before($pos.depth) : 0;
+      const parentNode = hasParentDepth ? currentDoc.nodeAt(parentPos) : null;
+      const isIsolatedWrapper =
+        Boolean(parentNode) &&
+        parentNode.type?.name === "paragraph" &&
+        parentNode.childCount === 1;
+      const isFullBlockMode = Boolean(node.attrs?.replacedFullBlocks);
+
+      if (action === "accept") {
+        const rawSugg = String(node.attrs?.suggestedText || "").trim();
+        if (isFullBlockMode && isIsolatedWrapper && /\n{2,}/.test(rawSugg) && schema.nodes.paragraph) {
+          const blocks = rawSugg
+            .split(/\n+/)
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .map((line) =>
+              schema.nodes.paragraph.create(
+                parentNode.attrs || null,
+                buildInlineNodesFromSuggestion(schema, line, refDocMap),
+              ),
+            );
+          if (blocks.length > 0) {
+            tr.replaceWith(parentPos, parentPos + parentNode.nodeSize, blocks);
+            return true;
+          }
+        }
+        const inlineText = rawSugg.replace(/\n+/g, " ").trim();
+        const inlineNodes = buildInlineNodesFromSuggestion(schema, inlineText, refDocMap);
+        tr.replaceWith(pos, pos + node.nodeSize, inlineNodes);
+        return true;
+      }
+
+      // Reject (✕): khôi phục nguyên văn bản gốc (kèm marks & CitationNode) từ originalNodesJSON
+      let parsedOrig = null;
+      try {
+        parsedOrig = JSON.parse(node.attrs?.originalNodesJSON || "[]");
+      } catch {
+        parsedOrig = null;
+      }
+
+      if (
+        isFullBlockMode &&
+        isIsolatedWrapper &&
+        Array.isArray(parsedOrig) &&
+        parsedOrig.length > 0 &&
+        parsedOrig[0]?.type === "paragraph"
+      ) {
+        try {
+          const restoredBlocks = parsedOrig.map((item) => schema.nodeFromJSON(item));
+          if (restoredBlocks.length > 0) {
+            tr.replaceWith(parentPos, parentPos + parentNode.nodeSize, restoredBlocks);
+            return true;
+          }
+        } catch {
+          // Dự phòng dùng chuỗi plain nếu nodeFromJSON lỗi schema
+        }
+      }
+
+      if (Array.isArray(parsedOrig) && parsedOrig.length > 0) {
+        try {
+          const restoredInlines = parsedOrig.map((item) => schema.nodeFromJSON(item));
+          if (restoredInlines.length > 0) {
+            tr.replaceWith(pos, pos + node.nodeSize, restoredInlines);
+            return true;
+          }
+        } catch {
+          // Dự phòng dùng originalText
+        }
+      }
+
+      const fallbackText = String(node.attrs?.originalText || "").trim() || " ";
+      tr.replaceWith(pos, pos + node.nodeSize, schema.text(fallbackText));
+      return true;
+    },
+    [refDocMap],
+  );
+
+  const resolveSingleSuggestionPos = useCallback(
+    (pos, targetNode) => {
+      if (!editor) return null;
+      if (typeof pos === "number" && pos >= 0) return pos;
+      const targetId = targetNode?.attrs?.suggestionId;
+      let foundPos = null;
+      editor.state.doc.descendants((n, p) => {
+        if (n.type?.name === "aiSuggestion" && (!targetId || n.attrs?.suggestionId === targetId)) {
+          foundPos = p;
+          return false;
+        }
+        return true;
+      });
+      return foundPos;
+    },
+    [editor],
+  );
+
+  const handleAcceptAiSuggestion = useCallback(
+    (pos, targetNode) => {
+      if (!editor || !canEdit) return;
+      const targetPos = resolveSingleSuggestionPos(pos, targetNode);
+      if (targetPos === null) return;
+      const tr = editor.state.tr;
+      if (applySingleSuggestionDecisionInTr(tr, editor.state.schema, targetPos, "accept")) {
+        editor.view.dispatch(tr);
+        showToast("Đã cập nhật đoạn đề xuất AI vào bản thảo!", "success");
+      }
+    },
+    [editor, canEdit, resolveSingleSuggestionPos, applySingleSuggestionDecisionInTr, showToast],
+  );
+
+  const handleRejectAiSuggestion = useCallback(
+    (pos, targetNode) => {
+      if (!editor || !canEdit) return;
+      const targetPos = resolveSingleSuggestionPos(pos, targetNode);
+      if (targetPos === null) return;
+      const tr = editor.state.tr;
+      if (applySingleSuggestionDecisionInTr(tr, editor.state.schema, targetPos, "reject")) {
+        editor.view.dispatch(tr);
+        showToast("Đã khôi phục nguyên văn đoạn bản thảo gốc.", "info");
+      }
+    },
+    [editor, canEdit, resolveSingleSuggestionPos, applySingleSuggestionDecisionInTr, showToast],
+  );
+
+  const resolveAllAiSuggestions = useCallback(
+    (action) => {
+      if (!editor || !canEdit) return;
+      const positions = [];
+      editor.state.doc.descendants((n, p) => {
+        if (n.type?.name === "aiSuggestion") {
+          positions.push(p);
+          return false;
+        }
+        return true;
+      });
+      if (positions.length === 0) return;
+
+      // Duyệt từ dưới lên trên để tránh lệch vị trí node phía trước
+      positions.sort((a, b) => b - a);
+      const tr = editor.state.tr;
+      let resolved = 0;
+      for (const p of positions) {
+        if (applySingleSuggestionDecisionInTr(tr, editor.state.schema, p, action)) {
+          resolved += 1;
+        }
+      }
+      if (resolved > 0) {
+        editor.view.dispatch(tr);
+        showToast(
+          action === "accept"
+            ? `Đã chấp nhận tất cả ${resolved} đề xuất AI!`
+            : `Đã hoàn tác tất cả ${resolved} đoạn về bản gốc.`,
+          action === "accept" ? "success" : "info",
+        );
+      }
+    },
+    [editor, canEdit, applySingleSuggestionDecisionInTr, showToast],
+  );
+
+  // Chèn các đoạn gợi ý từ phản hồi AI vào đúng vị trí tương ứng dưới dạng bôi vàng Git Merge
+  const applySuggestionsToEditor = useCallback(
+    (suggestions, selectionBounds = null) => {
+      if (!editor || !canEdit || printPreview) {
+        if (!canEdit && Array.isArray(suggestions) && suggestions.length > 0) {
+          showToast("Bản thảo đang ở chế độ Chỉ xem — gợi ý vẫn hiển thị trong khung chat AI.", "info");
+        }
+        return { appliedCount: 0 };
+      }
+      if (!Array.isArray(suggestions) || suggestions.length === 0) {
+        return { appliedCount: 0 };
+      }
+
+      const doc = editor.state.doc;
+      const schema = editor.state.schema;
+      const aiSugType = schema.nodes.aiSuggestion;
+      if (!aiSugType) return { appliedCount: 0 };
+
+      const planned = [];
+      for (const sug of suggestions) {
+        if (!sug?.original_text || !sug?.suggested_text) continue;
+        let matched = findParagraphMatchRange(doc, sug.original_text, selectionBounds);
+
+        // Nếu chỉ có 1 đề xuất và người dùng bôi đen rõ phạm vi -> bám theo chính vùng bôi đen
+        if (!matched && suggestions.length === 1 && selectionBounds && selectionBounds.to > selectionBounds.from) {
+          const sFrom = Math.max(0, Math.min(selectionBounds.from, doc.content.size));
+          const sTo = Math.max(sFrom, Math.min(selectionBounds.to, doc.content.size));
+          if (sTo > sFrom) {
+            const $f = doc.resolve(sFrom);
+            const $t = doc.resolve(sTo);
+            if ($f.sameParent($t) && $f.parent.type?.name === "paragraph") {
+              let hasPending = false;
+              $f.parent.forEach((ch) => {
+                if (ch.type?.name === "aiSuggestion") hasPending = true;
+              });
+              if (!hasPending) {
+                const paraPos = $f.before($f.depth);
+                const paraEnd = paraPos + $f.parent.nodeSize;
+                matched = {
+                  from: sFrom,
+                  to: sTo,
+                  paraPos,
+                  paraEnd,
+                  coversWholePara: sFrom <= paraPos + 1 && sTo >= paraEnd - 1,
+                };
+              }
+            } else if ($f.depth >= 1 && $t.depth >= 1) {
+              const startBlock = $f.before(1);
+              const endBlock = $t.after(1);
+              let safeMulti = endBlock > startBlock;
+              doc.nodesBetween(startBlock, endBlock, (n) => {
+                if (["table", "heading", "image", "aiSuggestion"].includes(n.type?.name)) {
+                  safeMulti = false;
+                }
+              });
+              if (safeMulti) {
+                matched = {
+                  from: startBlock,
+                  to: endBlock,
+                  paraPos: startBlock,
+                  paraEnd: endBlock,
+                  coversWholePara: true,
+                  isMultiBlockSpan: true,
+                };
+              }
+            }
+          }
+        }
+
+        if (!matched) continue;
+        const overlaps = planned.some(
+          (item) => !(matched.to <= item.from || matched.from >= item.to),
+        );
+        if (!overlaps) {
+          planned.push({ ...matched, sug });
+        }
+      }
+
+      if (planned.length === 0) {
+        showToast(
+          "Không tìm thấy đoạn khớp nguyên văn trên bản thảo — bạn vẫn xem được nội dung gợi ý trong khung chat.",
+          "info",
+        );
+        return { appliedCount: 0 };
+      }
+
+      // Chèn từ dưới lên trên để các offset phía trên giữ nguyên chính xác
+      planned.sort((a, b) => b.from - a.from);
+      const tr = editor.state.tr;
+      for (const item of planned) {
+        const replaceFullBlocks = Boolean(item.isMultiBlockSpan || item.coversWholePara);
+        const sliceFrom = item.isMultiBlockSpan
+          ? item.from
+          : replaceFullBlocks
+            ? item.paraPos
+            : item.from;
+        const sliceTo = item.isMultiBlockSpan
+          ? item.to
+          : replaceFullBlocks
+            ? item.paraEnd
+            : item.to;
+
+        let origNodesArr = [];
+        let origParaAttrs = null;
+        if (item.isMultiBlockSpan) {
+          origNodesArr = doc.slice(sliceFrom, sliceTo).content.toJSON() || [];
+        } else if (replaceFullBlocks) {
+          const pNode = doc.nodeAt(item.paraPos);
+          if (pNode) {
+            origNodesArr = [pNode.toJSON()];
+            origParaAttrs = pNode.attrs || null;
+          }
+        } else {
+          origNodesArr = doc.slice(sliceFrom, sliceTo).content.toJSON() || [];
+        }
+
+        const aiNode = aiSugType.create({
+          suggestionId: String(item.sug.id || `sug-${Date.now()}`),
+          originalText: String(item.sug.original_text || ""),
+          suggestedText: String(item.sug.suggested_text || ""),
+          reason: String(item.sug.reason || ""),
+          originalNodesJSON: JSON.stringify(origNodesArr),
+          replacedFullBlocks: replaceFullBlocks,
+        });
+
+        if (replaceFullBlocks && schema.nodes.paragraph) {
+          const wrapperPara = schema.nodes.paragraph.create(origParaAttrs, [aiNode]);
+          tr.replaceWith(sliceFrom, sliceTo, wrapperPara);
+        } else {
+          tr.replaceWith(sliceFrom, sliceTo, aiNode);
+        }
+      }
+
+      editor.view.dispatch(tr);
+      setTimeout(() => {
+        document.querySelector(".editor-ai-sug-box")?.scrollIntoView({ behavior: "auto", block: "nearest" });
+      }, 60);
+
+      showToast(
+        `AI đã bôi vàng ${planned.length} đoạn đề xuất trên bài viết — bấm ✓ để nhận hoặc ✕ để hoàn tác.`,
+        "info",
+      );
+      return { appliedCount: planned.length };
+    },
+    [editor, canEdit, printPreview, showToast],
+  );
+
+  // Đăng ký cầu nối Editor <-> Khung chat AI để hỗ trợ gợi ý sửa bài kiểu Git Merge
+  useEffect(() => {
+    registerEditorAiBridge({
+      paperId: String(paperId || ""),
+      getContextSnapshot: ({ selectionOverride = null } = {}) => {
+        if (!editor) return null;
+        const doc = editor.state.doc;
+        let selFrom = editor.state.selection.from;
+        let selTo = editor.state.selection.to;
+        let selectedText = "";
+        if (selectionOverride && selectionOverride.to > selectionOverride.from) {
+          selFrom = selectionOverride.from;
+          selTo = selectionOverride.to;
+          selectedText =
+            selectionOverride.text || extractTextWithCitationMarkers(doc, selFrom, selTo);
+        } else if (selTo > selFrom) {
+          selectedText = extractTextWithCitationMarkers(doc, selFrom, selTo);
+        }
+        const draftBody = extractTextWithCitationMarkers(doc, 0, doc.content.size).slice(0, 12000);
+        return {
+          paperId: String(paperId || ""),
+          selectedText,
+          selectionBounds: selTo > selFrom ? { from: selFrom, to: selTo } : null,
+          draftBody,
+        };
+      },
+      applySuggestions: applySuggestionsToEditor,
+    });
+    return () => clearEditorAiBridge();
+  }, [paperId, editor, registerEditorAiBridge, clearEditorAiBridge, applySuggestionsToEditor]);
+
+  // Gửi đoạn văn đang chọn hoặc toàn bản thảo sang Trợ lý AI để gợi ý sửa trực tiếp kiểu Git Merge
   const handleAiRewriteSelection = () => {
     if (!editor) return;
-    const { from, to } = editor.state.selection;
-    let snippet = editor.state.doc.textBetween(from, to, " ").trim();
-    if (!snippet) {
-      snippet = editor.getText().slice(0, 800).trim();
+    if (!canEdit) {
+      showToast("Bản thảo đang ở chế độ Chỉ xem nên không thể áp dụng sửa bài trực tiếp.", "info");
+      return;
     }
+    const { from, to } = editor.state.selection;
+    const snippet = to > from ? extractTextWithCitationMarkers(editor.state.doc, from, to) : "";
+    const promptMsg = snippet
+      ? `Hãy gợi ý viết lại đoạn văn bản đang chọn của bản thảo "${paperTitle}" theo văn phong khoa học mạch lạc hơn:\n\n"${snippet}"`
+      : `Hãy rà soát bản thảo "${paperTitle}" và gợi ý chỉnh sửa 1–3 câu/đoạn còn lủng củng hoặc thiếu mạch lạc để bôi vàng trực tiếp trên bài.`;
+
     setAiOpen(true);
-    sendAiMessage(
-      `Hãy gợi ý chỉnh sửa đoạn văn bản sau của bản thảo "${paperTitle}" theo văn phong khoa học mạch lạc hơn:\n\n"${snippet}"`,
-      {
-        mode: "PROJECT_RAG",
-        projectId: Number(projectId),
-        paperId: Number(paperId),
-      },
-    );
+    sendAiMessage(promptMsg, {
+      mode: "MANUSCRIPT_SUGGEST",
+      projectId: Number(projectId),
+      paperId: Number(paperId),
+      versionId: activeVersionId > 0 ? Number(activeVersionId) : undefined,
+      selectionOverride: to > from ? { from, to, text: snippet } : null,
+    });
   };
 
   const handleAiSuggestCitation = () => {
@@ -963,6 +1894,7 @@ const ManuscriptEditorPage = () => {
         mode: "PROJECT_RAG",
         projectId: Number(projectId),
         paperId: Number(paperId),
+        versionId: activeVersionId > 0 ? Number(activeVersionId) : undefined,
       },
     );
   };
@@ -984,6 +1916,7 @@ const ManuscriptEditorPage = () => {
         mode: "MANUSCRIPT_REVIEW",
         projectId: Number(projectId),
         paperId: Number(paperId),
+        versionId: activeVersionId > 0 ? Number(activeVersionId) : undefined,
       },
     );
   };
@@ -997,6 +1930,11 @@ const ManuscriptEditorPage = () => {
   //   3. Gọi window.print() và khôi phục lại document.title gốc sau khi đóng hộp thoại in.
   // --------------------------------------------------------------------------
   const handleExportPDF = async () => {
+    if (docStructure.pendingAiCount > 0) {
+      document.querySelector(".editor-ai-sug-box")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      showToast("Còn đoạn đề xuất AI đang bôi vàng — hãy bấm ✓ hoặc ✕ trước khi xuất PDF.", "info");
+      return;
+    }
     if (autoSaveTimerRef.current) {
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
@@ -1060,6 +1998,11 @@ const ManuscriptEditorPage = () => {
   };
 
   const handleOpenLatexModal = async () => {
+    if (docStructure.pendingAiCount > 0) {
+      document.querySelector(".editor-ai-sug-box")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      showToast("Còn đoạn đề xuất AI đang bôi vàng — hãy bấm ✓ hoặc ✕ trước khi xuất LaTeX.", "info");
+      return;
+    }
     setLatexModalOpen(true);
     setLatexActiveTab("main");
     setLatexLoading(true);
@@ -1140,7 +2083,7 @@ const ManuscriptEditorPage = () => {
   );
 
   const filteredReferences = useMemo(() => {
-    return normalizedProjectRefs.filter((p) => {
+    return selectableProjectRefs.filter((p) => {
       const docId = Number(p.researchDocumentId || p.id);
       const isCited = citedSet.has(docId);
       if (referenceFilter === "cited" && !isCited) return false;
@@ -1157,7 +2100,7 @@ const ManuscriptEditorPage = () => {
       }
       return true;
     });
-  }, [normalizedProjectRefs, citedSet, referenceFilter, refSearchTerm]);
+  }, [selectableProjectRefs, citedSet, referenceFilter, refSearchTerm]);
 
   if (loading) {
     return (
@@ -1265,41 +2208,91 @@ const ManuscriptEditorPage = () => {
             <span>v{activeVersionNumber}</span>
           </button>
 
-          <div className="editor-save-indicator" title={saveErrorMsg || undefined}>
-            <span
-              className={`material-symbols-outlined ${saveState === "saving" ? "editor-save-spin" : ""}`}
-              style={{
-                fontSize: "13px",
-                color:
-                  saveState === "error"
-                    ? "#dc2626"
-                    : saveState === "dirty"
-                      ? "#d97706"
-                      : saveState === "saving"
-                        ? "#5138d6"
-                        : "#10b981",
-              }}
+          {canEdit && !printPreview ? (
+            <button
+              type="button"
+              onClick={() =>
+                persistVersionContent({ isAutoSave: false, showFeedback: true })
+              }
+              disabled={saveState === "saving"}
+              className={`editor-save-indicator is-clickable state-${saveState}`}
+              title={
+                saveErrorMsg ||
+                "Tự động lưu sau 1,5 giây • Bấm hoặc nhấn Ctrl+S để lưu ngay"
+              }
             >
-              {saveState === "saving"
-                ? "sync"
-                : saveState === "dirty"
-                  ? "edit"
-                  : saveState === "error"
-                    ? "error"
-                    : "check_circle"}
-            </span>
-            <span>
-              {saveState === "saving"
-                ? "Đang lưu..."
-                : saveState === "dirty"
-                  ? "Chưa lưu..."
-                  : saveState === "error"
-                    ? "Lỗi lưu"
-                    : lastSavedTime
-                      ? `Đã lưu (${lastSavedTime})`
-                      : "Đã lưu"}
-            </span>
-          </div>
+              <span
+                className={`material-symbols-outlined ${saveState === "saving" ? "editor-save-spin" : ""}`}
+                style={{
+                  fontSize: "13px",
+                  color:
+                    saveState === "error"
+                      ? "#dc2626"
+                      : saveState === "dirty"
+                        ? "#d97706"
+                        : saveState === "saving"
+                          ? "#5138d6"
+                          : "#10b981",
+                }}
+              >
+                {saveState === "saving"
+                  ? "sync"
+                  : saveState === "dirty"
+                    ? "edit"
+                    : saveState === "error"
+                      ? "error"
+                      : "check_circle"}
+              </span>
+              <span>
+                {saveState === "saving"
+                  ? "Đang lưu..."
+                  : saveState === "dirty"
+                    ? "Chưa lưu..."
+                    : saveState === "error"
+                      ? "Thử lưu lại"
+                      : lastSavedTime
+                        ? `Đã lưu (${lastSavedTime})`
+                        : "Đã lưu"}
+              </span>
+              <kbd className="editor-save-kbd">Ctrl+S</kbd>
+            </button>
+          ) : (
+            <div className="editor-save-indicator" title={saveErrorMsg || undefined}>
+              <span
+                className={`material-symbols-outlined ${saveState === "saving" ? "editor-save-spin" : ""}`}
+                style={{
+                  fontSize: "13px",
+                  color:
+                    saveState === "error"
+                      ? "#dc2626"
+                      : saveState === "dirty"
+                        ? "#d97706"
+                        : saveState === "saving"
+                          ? "#5138d6"
+                          : "#10b981",
+                }}
+              >
+                {saveState === "saving"
+                  ? "sync"
+                  : saveState === "dirty"
+                    ? "edit"
+                    : saveState === "error"
+                      ? "error"
+                      : "check_circle"}
+              </span>
+              <span>
+                {saveState === "saving"
+                  ? "Đang lưu..."
+                  : saveState === "dirty"
+                    ? "Chưa lưu..."
+                    : saveState === "error"
+                      ? "Lỗi lưu"
+                      : lastSavedTime
+                        ? `Đã lưu (${lastSavedTime})`
+                        : "Đã lưu"}
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="editor-topbar-right">
@@ -1341,38 +2334,52 @@ const ManuscriptEditorPage = () => {
           </div>
 
           {canEdit && !printPreview && (
-            <>
-              <button
-                type="button"
-                onClick={() =>
-                  persistVersionContent({ isAutoSave: false, showFeedback: true })
-                }
-                disabled={saveState === "saving"}
-                className="editor-top-action-btn"
-                title="Lưu ngay (Ctrl+S)"
-              >
-                <span className="material-symbols-outlined" style={{ fontSize: "15px" }}>
-                  save
-                </span>
-                <span>Lưu</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setVersionSummary("");
-                  setVersionModalOpen(true);
-                }}
-                className="editor-top-action-btn"
-                title="Đóng gói một mốc phiên bản mới để theo dõi vòng chỉnh sửa"
-              >
-                <span className="material-symbols-outlined" style={{ fontSize: "15px" }}>
-                  bookmark_add
-                </span>
-                <span>Lưu mốc v{latestVersionNum + 1}</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => {
+                setVersionSummary("");
+                setVersionModalOpen(true);
+              }}
+              className="editor-top-action-btn"
+              title="Đóng gói một mốc phiên bản mới để theo dõi vòng chỉnh sửa"
+            >
+              <span className="material-symbols-outlined" style={{ fontSize: "15px" }}>
+                bookmark_add
+              </span>
+              <span>Lưu mốc v{latestVersionNum + 1}</span>
+            </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => handleIntegrityCheck({ force: false })}
+            disabled={integrityRunning || !activeVersionId}
+            className="editor-top-action-btn editor-integrity-top-action-btn"
+            title="Kiểm tra tương đồng nội bộ với bản thảo & tài liệu dự án (không gửi ra Internet)"
+          >
+            <span
+              className={`material-symbols-outlined ${integrityRunning ? "editor-save-spin" : ""}`}
+              style={{ fontSize: "15px" }}
+            >
+              {integrityRunning ? "progress_activity" : "plagiarism"}
+            </span>
+            <span>{integrityRunning ? "Đang quét..." : "Tương đồng"}</span>
+            {!integrityRunning &&
+              activeIntegrityCheck?.status === "COMPLETED" &&
+              activeIntegrityCheck?.is_current && (
+                <span
+                  className={`editor-integrity-top-pill ${
+                    Number(activeIntegrityCheck.score || 0) > 30
+                      ? "is-high"
+                      : Number(activeIntegrityCheck.score || 0) > 10
+                        ? "is-warn"
+                        : "is-low"
+                  }`}
+                >
+                  {Number(activeIntegrityCheck.score || 0).toFixed(0)}%
+                </span>
+              )}
+          </button>
 
           <button
             type="button"
@@ -1588,7 +2595,7 @@ const ManuscriptEditorPage = () => {
                 <div className="editor-stat-line">
                   <span>Tài liệu trích dẫn:</span>
                   <strong>
-                    {docStructure.orderedDocIds.length}/{normalizedProjectRefs.length} bài
+                    {docStructure.orderedDocIds.length}/{selectableProjectRefs.length} bài
                   </strong>
                 </div>
                 <div className="editor-stat-line">
@@ -1645,10 +2652,11 @@ const ManuscriptEditorPage = () => {
               </button>
               <button
                 type="button"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={handleAiRewriteSelection}
                 className="editor-ai-chip-btn"
               >
-                Viết lại đoạn đang chọn
+                Gợi ý sửa đoạn
               </button>
               <button
                 type="button"
@@ -1659,6 +2667,35 @@ const ManuscriptEditorPage = () => {
               </button>
             </div>
           </div>
+
+          {canEdit && docStructure.pendingAiCount > 0 && !printPreview && (
+            <div className="editor-ai-merge-banner" role="status">
+              <span className="editor-ai-merge-banner-info">
+                <span className="material-symbols-outlined" style={{ fontSize: "17px" }}>
+                  difference
+                </span>
+                <span>
+                  Đang có <strong>{docStructure.pendingAiCount}</strong> đoạn đề xuất chỉnh sửa từ AI (được bôi vàng) — Auto-save tạm dừng cho tới khi bạn duyệt xong.
+                </span>
+              </span>
+              <div className="editor-ai-merge-banner-actions">
+                <button
+                  type="button"
+                  onClick={() => resolveAllAiSuggestions("accept")}
+                  className="editor-ai-merge-banner-btn accept"
+                >
+                  ✓ Chấp nhận tất cả
+                </button>
+                <button
+                  type="button"
+                  onClick={() => resolveAllAiSuggestions("reject")}
+                  className="editor-ai-merge-banner-btn reject"
+                >
+                  ✕ Từ chối tất cả
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="editor-viewport">
             <div
@@ -1821,6 +2858,8 @@ const ManuscriptEditorPage = () => {
                         setHighlightedDocId(docId);
                         setTimeout(() => setHighlightedDocId(null), 2500);
                       },
+                      onAcceptAiSuggestion: handleAcceptAiSuggestion,
+                      onRejectAiSuggestion: handleRejectAiSuggestion,
                     }}
                   >
                     <EditorContent editor={editor} />
@@ -1836,6 +2875,177 @@ const ManuscriptEditorPage = () => {
               </div>
             </div>
           </div>
+
+          {/* Floating Avatar Presence Dock (1A): Đặt ở vùng lề xám quanh trang giấy, ẩn 100% khi in */}
+          {presencePeers.length > 0 && !printPreview && (
+            <div
+              className={`editor-presence-dock ${
+                presenceDockCorner === "top-right" ? "corner-top-right" : "corner-bottom-left"
+              }`}
+              role="region"
+              aria-label="Đồng tác giả đang mở bản thảo"
+            >
+              {presenceDockExpanded && (
+                <div className="editor-presence-popover">
+                  <div className="editor-presence-popover-head">
+                    <div className="editor-presence-popover-title">
+                      <span className="editor-presence-dot" />
+                      <span>
+                        {presencePeers.length} đồng tác giả đang mở
+                      </span>
+                    </div>
+                    <div className="editor-presence-popover-actions">
+                      <button
+                        type="button"
+                        className="editor-presence-icon-btn"
+                        onClick={() =>
+                          setPresenceDockCorner((prev) =>
+                            prev === "bottom-left" ? "top-right" : "bottom-left",
+                          )
+                        }
+                        title={
+                          presenceDockCorner === "bottom-left"
+                            ? "Chuyển lên góc trên phải"
+                            : "Chuyển xuống góc dưới trái"
+                        }
+                        aria-label="Chuyển góc hiển thị"
+                      >
+                        <span className="material-symbols-outlined" style={{ fontSize: "15px" }}>
+                          swap_horiz
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="editor-presence-icon-btn"
+                        onClick={() => setPresenceDockExpanded(false)}
+                        title="Thu gọn"
+                        aria-label="Thu gọn danh sách đồng tác giả"
+                      >
+                        <span className="material-symbols-outlined" style={{ fontSize: "15px" }}>
+                          close
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="editor-presence-peer-list">
+                    {presencePeers.map((peer) => {
+                      const color = getMemberColor(peer.user_id, presenceColorMap);
+                      const displayName = getMemberDisplayName(
+                        peer,
+                        presenceDisplayNameMap,
+                        peer.user_name,
+                      );
+                      const initials = getMemberInitials(displayName);
+                      const roleCode =
+                        peer.member_role === "PRIMARY_OWNER"
+                          ? "CN"
+                          : peer.member_role === "OWNER"
+                            ? "ĐCN"
+                            : "TV";
+                      const peerVer = Number(peer.version_number || 0);
+                      const sameVersion =
+                        peerVer > 0 && peerVer === Number(activeVersionNumber || 0);
+
+                      return (
+                        <div key={peer.user_id} className="editor-presence-peer-item">
+                          <span
+                            className="editor-presence-avatar-lg"
+                            style={{
+                              backgroundColor: color.avatarBg,
+                              color: color.avatarText,
+                            }}
+                          >
+                            {initials}
+                          </span>
+                          <div className="editor-presence-peer-info">
+                            <div className="editor-presence-peer-name-row">
+                              <span className="editor-presence-peer-name" title={displayName}>
+                                {displayName}
+                              </span>
+                              <span
+                                className="editor-presence-role-badge"
+                                style={{
+                                  backgroundColor: color.bg,
+                                  color: color.text,
+                                  borderColor: color.border,
+                                }}
+                              >
+                                {roleCode}
+                              </span>
+                            </div>
+                            <div className="editor-presence-peer-meta">
+                              <span className={`editor-presence-ver-tag ${sameVersion ? "same" : "diff"}`}>
+                                {peerVer > 0
+                                  ? sameVersion
+                                    ? `Cùng xem v${peerVer}`
+                                    : `Đang mở v${peerVer}`
+                                  : "Đang mở bản thảo"}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="editor-presence-safety-note">
+                    <span className="material-symbols-outlined" style={{ fontSize: "14px", color: "#5138d6", flexShrink: 0 }}>
+                      verified_user
+                    </span>
+                    <span>
+                      Khóa lạc quan (409) đang bật: nếu cùng sửa v{activeVersionNumber || 1}, hệ thống sẽ nhắc tách mốc mới, không ghi đè mất chữ.
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setPresenceDockExpanded((prev) => !prev)}
+                className="editor-presence-dock-pill"
+                aria-expanded={presenceDockExpanded}
+                title="Xem chi tiết đồng tác giả đang cùng mở bản thảo"
+              >
+                <span className="editor-presence-dot" />
+                <div className="editor-presence-avatar-stack">
+                  {presencePeers.slice(0, 3).map((peer) => {
+                    const color = getMemberColor(peer.user_id, presenceColorMap);
+                    const displayName = getMemberDisplayName(
+                      peer,
+                      presenceDisplayNameMap,
+                      peer.user_name,
+                    );
+                    return (
+                      <span
+                        key={peer.user_id}
+                        className="editor-presence-avatar-sm"
+                        style={{
+                          backgroundColor: color.avatarBg,
+                          color: color.avatarText,
+                        }}
+                      >
+                        {getMemberInitials(displayName)}
+                      </span>
+                    );
+                  })}
+                  {presencePeers.length > 3 && (
+                    <span className="editor-presence-avatar-more">
+                      +{presencePeers.length - 3}
+                    </span>
+                  )}
+                </div>
+                <span className="editor-presence-dock-label">
+                  {presencePeers.length === 1
+                    ? `${getMemberDisplayName(presencePeers[0], presenceDisplayNameMap, presencePeers[0].user_name)} đang xem`
+                    : `${presencePeers.length} đồng tác giả`}
+                </span>
+                <span className="material-symbols-outlined editor-presence-chevron">
+                  {presenceDockExpanded ? "expand_more" : "expand_less"}
+                </span>
+              </button>
+            </div>
+          )}
         </section>
 
         {/* COLUMN C: TÀI LIỆU DỰ ÁN & LỊCH SỬ PHIÊN BẢN */}
@@ -1852,7 +3062,7 @@ const ManuscriptEditorPage = () => {
                     onClick={() => setRightTab("references")}
                     className={`editor-right-tab-btn ${rightTab === "references" ? "active" : ""}`}
                   >
-                    Tài liệu ({normalizedProjectRefs.length})
+                    Tài liệu ({selectableProjectRefs.length})
                   </button>
                   <button
                     type="button"
@@ -1860,6 +3070,13 @@ const ManuscriptEditorPage = () => {
                     className={`editor-right-tab-btn ${rightTab === "versions" ? "active" : ""}`}
                   >
                     Phiên bản ({(detail.versions || []).length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRightTab("integrity")}
+                    className={`editor-right-tab-btn ${rightTab === "integrity" ? "active" : ""}`}
+                  >
+                    Tương đồng
                   </button>
                 </div>
 
@@ -1884,7 +3101,7 @@ const ManuscriptEditorPage = () => {
                         onClick={() => setReferenceFilter("all")}
                         className={`editor-ref-filter-btn ${referenceFilter === "all" ? "active" : ""}`}
                       >
-                        Tất cả ({normalizedProjectRefs.length})
+                        Tất cả ({selectableProjectRefs.length})
                       </button>
                       <button
                         type="button"
@@ -1992,8 +3209,8 @@ const ManuscriptEditorPage = () => {
                     {filteredReferences.length === 0 && (
                       <div className="editor-ref-empty-box">
                         <p>
-                          {normalizedProjectRefs.length === 0
-                            ? "Dự án chưa lưu tài liệu tham khảo nào."
+                          {selectableProjectRefs.length === 0
+                            ? "Dự án chưa lưu tài liệu tham khảo khả dụng."
                             : "Không tìm thấy tài liệu khớp bộ lọc."}
                         </p>
                         <button
@@ -2007,7 +3224,7 @@ const ManuscriptEditorPage = () => {
                     )}
                   </div>
                 </>
-              ) : (
+              ) : rightTab === "versions" ? (
                 <div className="editor-versions-panel">
                   <div className="editor-versions-section">
                     <div className="editor-versions-subhead">
@@ -2081,6 +3298,442 @@ const ManuscriptEditorPage = () => {
                       )}
                     </div>
                   </div>
+                </div>
+              ) : (
+                <div className="editor-integrity-panel">
+                  <div className="editor-integrity-head">
+                    <div>
+                      <strong>Kiểm tra tương đồng nội bộ</strong>
+                      <p>Đo độ phủ câu chữ với nguồn nội bộ — không phải kết luận đạo văn.</p>
+                    </div>
+                    {activeIntegrityCheck && (
+                      <button
+                        type="button"
+                        className="editor-integrity-run-btn"
+                        onClick={() => handleIntegrityCheck({ force: true })}
+                        disabled={integrityRunning || !activeVersionId}
+                        title="Quét lại ngay từ đầu (bỏ qua kết quả lưu tạm)"
+                      >
+                        <span
+                          className={`material-symbols-outlined ${integrityRunning ? "editor-save-spin" : ""}`}
+                          style={{ fontSize: "15px" }}
+                        >
+                          {integrityRunning ? "progress_activity" : "refresh"}
+                        </span>
+                        {integrityRunning ? "Đang quét..." : "Quét lại"}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Chọn phạm vi dữ liệu nội bộ trước khi chạy */}
+                  <div className="editor-integrity-scope-box">
+                    <div className="editor-integrity-scope-label">Phạm vi đối chiếu nội bộ:</div>
+                    <div className="editor-integrity-scope-pills">
+                      <button
+                        type="button"
+                        className={`editor-integrity-scope-btn ${integrityScope === "PROJECT" ? "active" : ""}`}
+                        onClick={() => setIntegrityScope("PROJECT")}
+                        disabled={integrityRunning}
+                      >
+                        Trong dự án
+                      </button>
+                      <button
+                        type="button"
+                        className={`editor-integrity-scope-btn ${integrityScope === "PROJECT_AND_SYSTEM" ? "active" : ""}`}
+                        onClick={() => setIntegrityScope("PROJECT_AND_SYSTEM")}
+                        disabled={integrityRunning}
+                        title="Đối chiếu thêm Kho học liệu dùng chung toàn hệ thống (research_document)"
+                      >
+                        + Kho học liệu hệ thống
+                      </button>
+                    </div>
+                    <p className="editor-integrity-note">
+                      Chỉ kiểm tra dữ liệu nội bộ theo quyền truy cập; không gửi bản thảo ra Internet và không tự kết luận đạo văn.
+                    </p>
+                  </div>
+
+                  {integrityError && (
+                    <div className="editor-integrity-error" role="alert">
+                      {integrityError}
+                    </div>
+                  )}
+
+                  {/* Thanh chọn lịch sử các lần kiểm tra của phiên bản hiện tại */}
+                  {integrityChecks.length > 1 && (
+                    <div className="editor-integrity-history-row">
+                      <label htmlFor="integrity-history-select">Lần quét:</label>
+                      <select
+                        id="integrity-history-select"
+                        className="editor-integrity-history-select"
+                        value={activeIntegrityCheck?.id || ""}
+                        onChange={(e) => {
+                          setSelectedIntegrityCheckId(Number(e.target.value));
+                          setActiveIntegrityExcerpt("");
+                          setIntegrityShowAllSources(false);
+                        }}
+                      >
+                        {integrityChecks.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            #{item.id} • {item.created_at} •{" "}
+                            {item.status === "COMPLETED"
+                              ? `${Number(item.result?.overall_score ?? item.score ?? 0).toFixed(1)}%`
+                              : item.status}{" "}
+                            ({item.scope === "PROJECT_AND_SYSTEM" ? "Dự án+Hệ thống" : "Dự án"})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {integrityLoading && !activeIntegrityCheck ? (
+                    <div className="editor-integrity-empty" aria-live="polite">
+                      <span className="material-symbols-outlined editor-save-spin">progress_activity</span>
+                      <p>Đang tải báo cáo tương đồng...</p>
+                    </div>
+                  ) : !activeIntegrityCheck ? (
+                    <div className="editor-integrity-empty">
+                      <span className="material-symbols-outlined">fact_check</span>
+                      <p>Chưa có báo cáo cho phiên bản v{activeVersionNumber}.</p>
+                      <button
+                        type="button"
+                        className="editor-integrity-run-btn is-primary"
+                        onClick={() => handleIntegrityCheck({ force: false })}
+                        disabled={integrityRunning || !activeVersionId}
+                      >
+                        <span className="material-symbols-outlined" style={{ fontSize: "15px" }}>
+                          fact_check
+                        </span>
+                        Chạy kiểm tra lần đầu
+                      </button>
+                    </div>
+                  ) : (
+                    (() => {
+                      const check = activeIntegrityCheck;
+                      const res = check.result || {};
+                      const overallScore = Number(res.overall_score ?? check.score ?? 0);
+                      const maxSourceScore = Number(res.max_source_score ?? overallScore);
+                      const tierClass =
+                        overallScore > 30 ? "is-high" : overallScore > 10 ? "is-warn" : "is-low";
+                      const tierLabel =
+                        overallScore > 30
+                          ? "Tương đồng cao — cần rà soát"
+                          : overallScore > 10
+                            ? "Cần rà soát trích dẫn"
+                            : "Ít tương đồng";
+
+                      if (check.status === "PENDING" || check.status === "PROCESSING") {
+                        return (
+                          <div className="editor-integrity-status-card" aria-live="polite">
+                            <span className="material-symbols-outlined editor-save-spin">progress_activity</span>
+                            <div>
+                              <strong>
+                                {check.status === "PENDING"
+                                  ? "Đang xếp hàng phân tích..."
+                                  : "Đang đối chiếu dữ liệu nội bộ..."}
+                              </strong>
+                              <p>Đang quét bản thảo v{activeVersionNumber} với phạm vi đã chọn.</p>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      if (check.status === "FAILED") {
+                        return (
+                          <div className="editor-integrity-failed-card" role="alert">
+                            <div className="editor-integrity-failed-head">
+                              <span className="material-symbols-outlined">error</span>
+                              <strong>Kiểm tra thất bại — không thể dùng làm kết luận</strong>
+                            </div>
+                            <p>{check.error_text || "Đã xảy ra lỗi trong quá trình đối chiếu dữ liệu."}</p>
+                            <button
+                              type="button"
+                              className="editor-integrity-run-btn"
+                              onClick={() => handleIntegrityCheck({ force: true })}
+                              disabled={integrityRunning}
+                            >
+                              Thử lại ngay
+                            </button>
+                          </div>
+                        );
+                      }
+
+                      const allSources = res.sources || [];
+                      const uncitedCount = allSources.filter(
+                        (s) => s.type !== "PAPER" && !s.is_cited,
+                      ).length;
+                      const refSourcesCount = allSources.filter((s) => s.type !== "PAPER").length;
+                      const paperSourcesCount = allSources.filter((s) => s.type === "PAPER").length;
+
+                      return (
+                        <div className="editor-integrity-report">
+                          {(!check.is_current || !check.is_corpus_current) && (
+                            <div className="editor-integrity-stale-banner">
+                              <div>
+                                <strong>Báo cáo cũ:</strong>{" "}
+                                {!check.is_current
+                                  ? "Nội dung bản thảo đã thay đổi."
+                                  : "Kho tài liệu / bản thảo dự án vừa cập nhật."}
+                              </div>
+                              <button
+                                type="button"
+                                className="editor-integrity-stale-btn"
+                                onClick={() => handleIntegrityCheck({ force: true })}
+                                disabled={integrityRunning}
+                              >
+                                Kiểm tra lại
+                              </button>
+                            </div>
+                          )}
+
+                          {res.warning && (
+                            <div className="editor-integrity-warn-box">{res.warning}</div>
+                          )}
+
+                          <div className={`editor-integrity-score-card ${tierClass}`}>
+                            <div className="editor-integrity-score-row">
+                              <div>
+                                <span className="editor-integrity-score-label">Độ phủ toàn bài</span>
+                                <span className={`editor-integrity-tier-badge ${tierClass}`}>
+                                  {tierLabel}
+                                </span>
+                              </div>
+                              <strong className="editor-integrity-score-val">
+                                {overallScore.toFixed(2)}%
+                              </strong>
+                            </div>
+
+                            <div
+                              className="editor-integrity-meter"
+                              role="progressbar"
+                              aria-valuenow={Math.round(overallScore)}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              aria-label="Tỷ lệ độ phủ tương đồng nội bộ"
+                            >
+                              <span
+                                className={`editor-integrity-meter-fill ${tierClass}`}
+                                style={{ width: `${Math.min(100, Math.max(0, overallScore))}%` }}
+                              />
+                            </div>
+
+                            <div className="editor-integrity-stats-grid">
+                              <div className="editor-integrity-stat-item">
+                                <span>Nguồn cao nhất</span>
+                                <strong>{maxSourceScore.toFixed(1)}%</strong>
+                              </div>
+                              <div className="editor-integrity-stat-item">
+                                <span>Từ trùng / Tổng</span>
+                                <strong>
+                                  {res.matched_words_count || 0}/{res.draft_words_count || check.word_count || 0}
+                                </strong>
+                              </div>
+                              <div className="editor-integrity-stat-item">
+                                <span>Nguồn đã quét</span>
+                                <strong>
+                                  {(res.papers_scanned || 0) + (res.refs_scanned || 0) + (res.system_docs_scanned || 0)}
+                                </strong>
+                              </div>
+                            </div>
+
+                            <p className="editor-integrity-meta">
+                              v{activeVersionNumber} •{" "}
+                              {check.scope === "PROJECT_AND_SYSTEM" ? "Dự án + Hệ thống" : "Trong dự án"} •{" "}
+                              {check.completed_at || check.created_at}
+                            </p>
+                          </div>
+
+                          {/* Thanh lọc nguồn & bật/tắt tô sáng trực tiếp trên bài */}
+                          <div className="editor-integrity-controls-row">
+                            <div className="editor-integrity-filter-pills">
+                              <button
+                                type="button"
+                                className={`editor-ref-filter-btn ${integritySourceFilter === "ALL" ? "active" : ""}`}
+                                onClick={() => setIntegritySourceFilter("ALL")}
+                              >
+                                Tất cả ({allSources.length})
+                              </button>
+                              <button
+                                type="button"
+                                className={`editor-ref-filter-btn ${integritySourceFilter === "UNCITED" ? "active" : ""}`}
+                                onClick={() => setIntegritySourceFilter("UNCITED")}
+                              >
+                                Chưa trích dẫn ({uncitedCount})
+                              </button>
+                              <button
+                                type="button"
+                                className={`editor-ref-filter-btn ${integritySourceFilter === "REFERENCE" ? "active" : ""}`}
+                                onClick={() => setIntegritySourceFilter("REFERENCE")}
+                              >
+                                Tài liệu ({refSourcesCount})
+                              </button>
+                              <button
+                                type="button"
+                                className={`editor-ref-filter-btn ${integritySourceFilter === "PAPER" ? "active" : ""}`}
+                                onClick={() => setIntegritySourceFilter("PAPER")}
+                              >
+                                Bản thảo ({paperSourcesCount})
+                              </button>
+                            </div>
+                            {allSources.length > 0 && (
+                              <button
+                                type="button"
+                                className={`editor-integrity-hl-toggle ${integrityHighlightEnabled ? "active" : ""}`}
+                                onClick={() => {
+                                  setIntegrityHighlightEnabled((prev) => !prev);
+                                  setActiveIntegrityExcerpt("");
+                                }}
+                                title="Bật/tắt tô sáng các câu trùng trực tiếp trong trình soạn thảo"
+                              >
+                                <span className="material-symbols-outlined" style={{ fontSize: "14px" }}>
+                                  ink_highlighter
+                                </span>
+                                {integrityHighlightEnabled ? "Đang tô sáng" : "Tô sáng"}
+                              </button>
+                            )}
+                          </div>
+
+                          {visibleIntegritySources.length === 0 ? (
+                            <div className="editor-integrity-clean-box">
+                              <span className="material-symbols-outlined">verified</span>
+                              <p>
+                                {allSources.length === 0
+                                  ? "Không phát hiện đoạn trùng lặp đáng kể trong phạm vi đối chiếu đã chọn."
+                                  : "Không có nguồn nào khớp bộ lọc hiện tại."}
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="editor-integrity-sources-list">
+                              {visibleIntegritySources.map((source) => {
+                                const sourceKey = `${source.type}-${source.id}`;
+                                const matchList =
+                                  Array.isArray(source.matches) && source.matches.length > 0
+                                    ? source.matches
+                                    : (source.excerpts || []).map((ex) => ({
+                                        draft_excerpt: ex,
+                                        source_excerpt: "",
+                                        matched_words: 0,
+                                      }));
+                                const sourceTypeLabel =
+                                  source.type === "PAPER"
+                                    ? "Bản thảo cùng dự án"
+                                    : source.type === "SYSTEM_DOC"
+                                      ? "Kho học liệu hệ thống"
+                                      : "Tài liệu tham khảo dự án";
+
+                                return (
+                                  <div key={sourceKey} className="editor-integrity-source">
+                                    <div className="editor-integrity-source-head">
+                                      <div className="editor-integrity-source-badges">
+                                        <span className={`editor-integrity-type-tag is-${String(source.type || "REFERENCE").toLowerCase()}`}>
+                                          {sourceTypeLabel}
+                                        </span>
+                                        {source.type !== "PAPER" && (
+                                          <span
+                                            className={`editor-integrity-cite-tag ${
+                                              source.is_cited ? "is-cited" : "is-uncited"
+                                            }`}
+                                          >
+                                            {source.is_cited ? "Đã trích dẫn" : "Chưa trích dẫn"}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <strong className="editor-integrity-source-score">
+                                        {Number(source.score || 0).toFixed(1)}%
+                                      </strong>
+                                    </div>
+
+                                    <h4 className="editor-integrity-source-title">{source.title}</h4>
+
+                                    <div className="editor-integrity-source-sub">
+                                      <span>
+                                        Khớp ~{source.matched_words || 0} từ
+                                        {Number(source.jaccard_score || 0) > 0
+                                          ? ` • Jaccard ${Number(source.jaccard_score).toFixed(1)}%`
+                                          : ""}
+                                      </span>
+                                      {source.type !== "PAPER" && (
+                                        <a
+                                          href={`/papers/${source.id}`}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="editor-integrity-source-link"
+                                        >
+                                          Mở tài liệu ↗
+                                        </a>
+                                      )}
+                                    </div>
+
+                                    {matchList.length > 0 && (
+                                      <div className="editor-integrity-excerpts">
+                                        {matchList.map((m, idx) => {
+                                          const compareKey = `${sourceKey}-${idx}`;
+                                          const isFocused = activeIntegrityExcerpt === m.draft_excerpt;
+                                          const showSource = Boolean(expandedSourceCompare[compareKey]);
+                                          return (
+                                            <div
+                                              key={compareKey}
+                                              className={`editor-integrity-excerpt-card ${isFocused ? "is-focused" : ""}`}
+                                            >
+                                              <blockquote className="editor-integrity-excerpt-quote">
+                                                “{m.draft_excerpt}”
+                                              </blockquote>
+                                              {showSource && m.source_excerpt && (
+                                                <div className="editor-integrity-source-quote">
+                                                  <span>Đoạn trên tài liệu nguồn:</span> “{m.source_excerpt}”
+                                                </div>
+                                              )}
+                                              <div className="editor-integrity-excerpt-actions">
+                                                <button
+                                                  type="button"
+                                                  className="editor-integrity-locate-btn"
+                                                  onClick={() => handleLocateIntegrityMatch(m.draft_excerpt)}
+                                                >
+                                                  <span className="material-symbols-outlined" style={{ fontSize: "13px" }}>
+                                                    my_location
+                                                  </span>
+                                                  Định vị trong bài
+                                                </button>
+                                                {m.source_excerpt && (
+                                                  <button
+                                                    type="button"
+                                                    className="editor-integrity-compare-btn"
+                                                    onClick={() =>
+                                                      setExpandedSourceCompare((prev) => ({
+                                                        ...prev,
+                                                        [compareKey]: !prev[compareKey],
+                                                      }))
+                                                    }
+                                                  >
+                                                    {showSource ? "Ẩn đoạn nguồn" : "Xem đoạn nguồn"}
+                                                  </button>
+                                                )}
+                                              </div>
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+
+                              {activeIntegritySources.length > 8 && (
+                                <button
+                                  type="button"
+                                  className="editor-integrity-show-more-btn"
+                                  onClick={() => setIntegrityShowAllSources((prev) => !prev)}
+                                >
+                                  {integrityShowAllSources
+                                    ? "Thu gọn danh sách nguồn"
+                                    : `Xem tất cả (${activeIntegritySources.length} nguồn)`}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()
+                  )}
                 </div>
               )}
             </div>
@@ -2451,6 +4104,82 @@ const ManuscriptEditorPage = () => {
                 </span>
                 <span>{latexDownloading ? "Đang tải..." : "Tải gói .zip Overleaf"}</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {conflictModalOpen && (
+        <div
+          className="modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="conflict-modal-title"
+          onClick={() => !resolvingConflict && setConflictModalOpen(false)}
+        >
+          <div className="modal-card modal-card-lg" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div className="modal-header-copy">
+                <div
+                  className="modal-header-icon"
+                  style={{ background: "rgba(217, 119, 6, 0.12)", color: "#d97706" }}
+                >
+                  <span className="material-symbols-outlined modal-header-icon-symbol">
+                    warning
+                  </span>
+                </div>
+                <div className="modal-title-wrap">
+                  <h3 id="conflict-modal-title" className="modal-title">
+                    Phát hiện cập nhật đồng thời
+                  </h3>
+                  <p className="modal-subtitle">
+                    Đồng tác giả vừa lưu thay đổi mới hơn lên phiên bản này
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={resolvingConflict}
+                onClick={() => setConflictModalOpen(false)}
+                className="modal-close"
+                aria-label="Đóng hộp thoại"
+              >
+                <span className="material-symbols-outlined">close</span>
+              </button>
+            </div>
+            <div className="modal-body">
+              <p style={{ margin: "0 0 10px", fontSize: "13px", lineHeight: 1.55, color: "#334155" }}>
+                {conflictMessage ||
+                  "Phiên bản này vừa được thành viên khác lưu thay đổi trước bạn. Để tránh mất dữ liệu của bất kỳ ai, hãy chọn một trong hai cách xử lý bên dưới:"}
+              </p>
+              <ul style={{ margin: 0, paddingLeft: "18px", fontSize: "12.5px", color: "#475569", lineHeight: 1.6 }}>
+                <li>
+                  <strong>Lưu tách mốc v{latestVersionNum + 1}:</strong> Giữ trọn toàn bộ đoạn bạn vừa soạn thành phiên bản mới riêng biệt.
+                </li>
+                <li>
+                  <strong>Tải lại bản mới nhất:</strong> Bỏ thay đổi cục bộ chưa lưu để đồng bộ nội dung mới nhất từ máy chủ.
+                </li>
+              </ul>
+              <div className="modal-footer" style={{ marginTop: "14px" }}>
+                <button
+                  type="button"
+                  disabled={resolvingConflict}
+                  onClick={handleResolveConflictReloadLatest}
+                  className="modal-btn modal-btn-secondary"
+                >
+                  Tải lại bản mới nhất
+                </button>
+                <button
+                  type="button"
+                  disabled={resolvingConflict}
+                  onClick={handleResolveConflictSaveAsNewVersion}
+                  className="modal-btn modal-btn-primary"
+                >
+                  {resolvingConflict
+                    ? "Đang tạo mốc mới..."
+                    : `Lưu bài của tôi thành v${latestVersionNum + 1}`}
+                </button>
+              </div>
             </div>
           </div>
         </div>

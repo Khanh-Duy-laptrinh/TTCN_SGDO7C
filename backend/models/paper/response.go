@@ -57,7 +57,19 @@ type VersionDetailResponse struct {
 	CreatedBy     uint            `json:"created_by"`
 	CreatedByName string          `json:"created_by_name"`
 	Content       json.RawMessage `json:"content"`
+	RevisionToken string          `json:"revision_token"`
 	CreatedAt     string          `json:"created_at"`
+}
+
+// PaperPresencePeer mô tả một đồng tác giả khác đang mở cùng bản thảo trong thời gian thực
+type PaperPresencePeer struct {
+	UserID        uint   `json:"user_id"`
+	UserName      string `json:"user_name"`
+	Email         string `json:"email"`
+	MemberRole    string `json:"member_role"` // "PRIMARY_OWNER" | "OWNER" | "MEMBER"
+	VersionID     uint   `json:"version_id"`
+	VersionNumber uint   `json:"version_number"`
+	LastSeen      string `json:"last_seen"`
 }
 
 // VersionCitationResponse mô tả 1 trích dẫn đã được ghi nhận trong bảng version_citation

@@ -48,13 +48,14 @@ type Repository interface {
 	ListRecentMessagesForContext(ctx context.Context, sessionID uint, limit int) ([]aimodel.ChatMessage, error)
 
 	GetDocumentByID(ctx context.Context, docID uint) (*rsd.Entity, error)
+	CanUserViewDocument(ctx context.Context, docID uint, userID uint) (bool, error)
 	UpdateDocumentRAGState(ctx context.Context, docID uint, updates map[string]interface{}) error
-	GetProjectReferenceDocIDs(ctx context.Context, projectID uint) ([]uint, error)
-	GetProjectReferenceDocs(ctx context.Context, projectID uint) ([]rsd.Entity, error)
+	GetProjectReferenceDocIDs(ctx context.Context, projectID uint, viewerUserID uint) ([]uint, error)
+	GetProjectReferenceDocs(ctx context.Context, projectID uint, viewerUserID uint) ([]rsd.Entity, error)
 
 	GetAuthorizedProjectTasks(ctx context.Context, projectID uint, userID uint, isOwner bool) ([]AuthorizedTaskItem, error)
 	GetAuthorizedGlobalTasks(ctx context.Context, userID uint) ([]AuthorizedTaskItem, error)
-	GetAuthorizedManuscriptContext(ctx context.Context, projectID uint, paperID uint) (*AuthorizedManuscriptContext, error)
+	GetAuthorizedManuscriptContext(ctx context.Context, projectID uint, paperID uint, versionID *uint, viewerUserID uint) (*AuthorizedManuscriptContext, error)
 }
 
 type repository struct {
@@ -220,6 +221,19 @@ func (r *repository) GetDocumentByID(ctx context.Context, docID uint) (*rsd.Enti
 	return &doc, nil
 }
 
+func (r *repository) CanUserViewDocument(ctx context.Context, docID uint, userID uint) (bool, error) {
+	if docID == 0 || userID == 0 {
+		return false, nil
+	}
+	var count int64
+	args := append([]interface{}{docID}, rsd.GlobalDocumentVisibilityArgs(userID)...)
+	query := "SELECT COUNT(*) FROM research_document rd WHERE rd.id = ? AND " + rsd.GlobalDocumentVisibilitySQL("rd")
+	if err := r.db.WithContext(ctx).Raw(query, args...).Scan(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 func (r *repository) UpdateDocumentRAGState(ctx context.Context, docID uint, updates map[string]interface{}) error {
 	if len(updates) == 0 {
 		return nil
@@ -228,24 +242,32 @@ func (r *repository) UpdateDocumentRAGState(ctx context.Context, docID uint, upd
 	return r.db.WithContext(ctx).Model(&rsd.Entity{}).Where("id = ?", docID).Updates(updates).Error
 }
 
-func (r *repository) GetProjectReferenceDocIDs(ctx context.Context, projectID uint) ([]uint, error) {
+func (r *repository) GetProjectReferenceDocIDs(ctx context.Context, projectID uint, viewerUserID uint) ([]uint, error) {
 	var ids []uint
-	err := r.db.WithContext(ctx).
-		Table("reference_document").
-		Where("project_id = ?", projectID).
-		Pluck("research_document_id", &ids).Error
+	q := r.db.WithContext(ctx).
+		Table("reference_document AS ref").
+		Joins("INNER JOIN project p ON p.id = ref.project_id").
+		Joins("INNER JOIN research_document rd ON rd.id = ref.research_document_id").
+		Where("ref.project_id = ?", projectID)
+	if viewerUserID > 0 {
+		q = q.Where(rsd.ProjectDocumentVisibilitySQL("rd", "p"), rsd.ProjectDocumentVisibilityArgs(viewerUserID)...)
+	}
+	err := q.Pluck("ref.research_document_id", &ids).Error
 	return ids, err
 }
 
-func (r *repository) GetProjectReferenceDocs(ctx context.Context, projectID uint) ([]rsd.Entity, error) {
+func (r *repository) GetProjectReferenceDocs(ctx context.Context, projectID uint, viewerUserID uint) ([]rsd.Entity, error) {
 	var docs []rsd.Entity
-	err := r.db.WithContext(ctx).
+	q := r.db.WithContext(ctx).
 		Table("research_document AS rd").
 		Select("rd.*").
 		Joins("INNER JOIN reference_document ref ON ref.research_document_id = rd.id").
-		Where("ref.project_id = ?", projectID).
-		Order("ref.added_at DESC").
-		Find(&docs).Error
+		Joins("INNER JOIN project p ON p.id = ref.project_id").
+		Where("ref.project_id = ?", projectID)
+	if viewerUserID > 0 {
+		q = q.Where(rsd.ProjectDocumentVisibilitySQL("rd", "p"), rsd.ProjectDocumentVisibilityArgs(viewerUserID)...)
+	}
+	err := q.Order("ref.added_at DESC").Find(&docs).Error
 	return docs, err
 }
 
@@ -331,8 +353,8 @@ func (r *repository) GetAuthorizedGlobalTasks(ctx context.Context, userID uint) 
 	return rows, nil
 }
 
-// GetAuthorizedManuscriptContext nạp bản thảo, mẫu templates, phiên bản mới nhất, trích dẫn đã chèn và kho tài liệu dự án
-func (r *repository) GetAuthorizedManuscriptContext(ctx context.Context, projectID uint, paperID uint) (*AuthorizedManuscriptContext, error) {
+// GetAuthorizedManuscriptContext nạp bản thảo, mẫu templates, phiên bản được chọn (hoặc mới nhất), trích dẫn đã chèn và kho tài liệu dự án theo quyền người xem
+func (r *repository) GetAuthorizedManuscriptContext(ctx context.Context, projectID uint, paperID uint, versionID *uint, viewerUserID uint) (*AuthorizedManuscriptContext, error) {
 	var p papermodel.Paper
 	if err := r.db.WithContext(ctx).
 		Where("id = ? AND project_id = ?", paperID, projectID).
@@ -348,22 +370,35 @@ func (r *repository) GetAuthorizedManuscriptContext(ctx context.Context, project
 		}
 	}
 
-	var latestVer papermodel.Version
-	if err := r.db.WithContext(ctx).
-		Where("paper_id = ?", p.ID).
-		Order("version_number DESC").
-		First(&latestVer).Error; err == nil {
-		ctxData.Version = &latestVer
+	var targetVer papermodel.Version
+	loaded := false
+	if versionID != nil && *versionID > 0 {
+		if err := r.db.WithContext(ctx).
+			Where("id = ? AND paper_id = ?", *versionID, p.ID).
+			First(&targetVer).Error; err == nil {
+			loaded = true
+		}
+	}
+	if !loaded {
+		if err := r.db.WithContext(ctx).
+			Where("paper_id = ?", p.ID).
+			Order("version_number DESC").
+			First(&targetVer).Error; err == nil {
+			loaded = true
+		}
+	}
+	if loaded {
+		ctxData.Version = &targetVer
 		var cits []papermodel.VersionCitation
 		if err := r.db.WithContext(ctx).
-			Where("version_id = ?", latestVer.ID).
+			Where("version_id = ?", targetVer.ID).
 			Order("id ASC").
 			Find(&cits).Error; err == nil {
 			ctxData.Citations = cits
 		}
 	}
 
-	if refs, err := r.GetProjectReferenceDocs(ctx, projectID); err == nil {
+	if refs, err := r.GetProjectReferenceDocs(ctx, projectID, viewerUserID); err == nil {
 		ctxData.ProjectRefs = refs
 	}
 

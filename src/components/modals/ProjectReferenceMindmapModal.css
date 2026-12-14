@@ -1,0 +1,373 @@
+/* ==========================================================================
+   Project Reference AI Mindmap Modal & Landscape Print Portal (3A)
+   ========================================================================== */
+
+.mindmap-modal-card {
+  width: min(1240px, calc(100vw - 28px));
+  height: min(860px, calc(100vh - 28px));
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mindmap-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.mindmap-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  height: 32px;
+  padding: 0 0.7rem;
+  border-radius: 0.45rem;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.mindmap-action-btn:hover:not(:disabled) {
+  background: #f8fafc;
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+
+.mindmap-action-btn.primary {
+  background: #5138d6;
+  border-color: #5138d6;
+  color: #ffffff;
+}
+
+.mindmap-action-btn.primary:hover:not(:disabled) {
+  background: #432ec0;
+  border-color: #432ec0;
+}
+
+.mindmap-action-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.mindmap-action-btn .material-symbols-outlined {
+  font-size: 16px;
+}
+
+.mindmap-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #f8fafc;
+}
+
+/* Strip tổng quan & khoảng trống nghiên cứu */
+.mindmap-summary-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.9rem;
+  padding: 0.65rem 1.15rem;
+  background: #ffffff;
+  border-bottom: 1px solid #e2e8f0;
+  flex-wrap: wrap;
+}
+
+.mindmap-summary-copy {
+  flex: 1;
+  min-width: 240px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #334155;
+}
+
+.mindmap-gaps-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.mindmap-gap-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.22rem 0.55rem;
+  border-radius: 9999px;
+  background: #fef3c7;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.mindmap-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  position: relative;
+}
+
+.mindmap-canvas-wrap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  background-color: #f8fafc;
+  background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+  background-size: 18px 18px;
+  cursor: grab;
+  user-select: none;
+}
+
+.mindmap-canvas-wrap.is-dragging {
+  cursor: grabbing;
+}
+
+.mindmap-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.mindmap-node-group {
+  cursor: pointer;
+}
+
+.mindmap-node-group:hover .mindmap-leaf-rect {
+  stroke: #5138d6;
+  stroke-width: 1.8;
+}
+
+.mindmap-zoom-controls {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #cbd5e1;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+}
+
+.mindmap-zoom-btn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #334155;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.mindmap-zoom-btn:hover {
+  background: #eef2ff;
+  color: #432ec0;
+}
+
+.mindmap-zoom-label {
+  min-width: 44px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #475569;
+}
+
+.mindmap-hint-badge {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 10;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid #e2e8f0;
+  font-size: 11px;
+  color: #64748b;
+  pointer-events: none;
+}
+
+/* Inspector panel khi bấm chọn 1 nút tài liệu */
+.mindmap-inspector {
+  width: 310px;
+  flex-shrink: 0;
+  background: #ffffff;
+  border-left: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: 1rem;
+  gap: 0.75rem;
+}
+
+.mindmap-inspector-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.mindmap-inspector-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.mindmap-inspector-title {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: #0f172a;
+}
+
+.mindmap-inspector-meta {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #475569;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.mindmap-inspector-insight {
+  padding: 0.65rem 0.75rem;
+  border-radius: 0.55rem;
+  background: #f5f3ff;
+  border: 1px solid #ddd6fe;
+  color: #3b0764;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.mindmap-inspector-insight strong {
+  display: block;
+  margin-bottom: 0.2rem;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #5138d6;
+}
+
+.mindmap-inspector-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-top: auto;
+  padding-top: 0.5rem;
+  border-top: 1px solid #e2e8f0;
+}
+
+.mindmap-state-box {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 2rem;
+  gap: 0.75rem;
+  color: #475569;
+}
+
+.mindmap-spin {
+  animation: mindmapSpin 1s linear infinite;
+}
+
+@keyframes mindmapSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Portal in A4 ngang ẩn mặc định trên màn hình */
+.mindmap-print-portal {
+  display: none;
+}
+
+@page mindmap-landscape {
+  size: A4 landscape;
+  margin: 8mm;
+}
+
+@media print {
+  body.printing-project-mindmap #root {
+    display: none !important;
+  }
+
+  body.printing-project-mindmap .mindmap-print-portal {
+    display: block !important;
+    page: mindmap-landscape;
+    font-family: "Inter", "Segoe UI", Arial, sans-serif;
+    color: #0f172a;
+    background: #ffffff;
+  }
+
+  .mindmap-print-head {
+    margin-bottom: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1.5px solid #cbd5e1;
+  }
+
+  .mindmap-print-head h1 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+  }
+
+  .mindmap-print-head p {
+    margin: 3px 0 0;
+    font-size: 11px;
+    color: #475569;
+  }
+
+  .mindmap-print-svg-box svg {
+    width: 100%;
+    height: auto;
+    max-height: 162mm;
+    display: block;
+  }
+
+  .mindmap-print-gaps {
+    margin-top: 8px;
+    font-size: 10.5px;
+    color: #334155;
+  }
+}
+
+@media (max-width: 900px) {
+  .mindmap-workspace {
+    flex-direction: column;
+  }
+
+  .mindmap-inspector {
+    width: 100%;
+    max-height: 240px;
+    border-left: none;
+    border-top: 1px solid #e2e8f0;
+  }
+}

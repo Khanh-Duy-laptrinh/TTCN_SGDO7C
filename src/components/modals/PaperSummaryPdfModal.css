@@ -1,0 +1,297 @@
+/* ==========================================================================
+   Paper Summary Academic Brief Modal & Clean A4 PDF Portal (4A)
+   ========================================================================== */
+
+.paper-brief-modal-card {
+  width: min(960px, calc(100vw - 28px));
+  max-height: calc(100vh - 28px);
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.paper-brief-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.paper-brief-viewport {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: #eef1f7;
+  padding: 1.5rem 1.25rem 2.25rem;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+.paper-brief-state-box {
+  width: 100%;
+  min-height: 360px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0.75rem;
+  color: #475569;
+  padding: 2rem;
+}
+
+/* Tờ giấy A4 xem trước và in */
+.paper-brief-sheet {
+  width: 100%;
+  max-width: 210mm;
+  background: #ffffff;
+  border: 1px solid #dfe3ec;
+  border-radius: 6px;
+  padding: 18mm 18mm;
+  box-shadow: 0 8px 26px rgba(15, 23, 42, 0.08);
+  color: #0f172a;
+  font-family: "Times New Roman", Georgia, serif;
+  line-height: 1.55;
+  box-sizing: border-box;
+}
+
+.paper-brief-top-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.55rem;
+  border-bottom: 2px solid #1e293b;
+  margin-bottom: 0.9rem;
+  font-family: "Inter", "Segoe UI", Arial, sans-serif;
+  flex-wrap: wrap;
+}
+
+.paper-brief-brand {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #5138d6;
+}
+
+.paper-brief-coverage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.paper-brief-coverage-pill.is-full {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #a7f3d0;
+}
+
+.paper-brief-coverage-pill.is-partial {
+  background: #fffbeb;
+  color: #92400e;
+  border: 1px solid #fde68a;
+}
+
+.paper-brief-title {
+  margin: 0 0 0.5rem;
+  font-size: 18.5pt;
+  font-weight: 700;
+  line-height: 1.28;
+  color: #0f172a;
+}
+
+.paper-brief-meta-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  font-size: 10.5pt;
+  color: #334155;
+  margin-bottom: 0.65rem;
+}
+
+.paper-brief-keywords {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.95rem;
+  font-family: "Inter", "Segoe UI", Arial, sans-serif;
+}
+
+.paper-brief-keyword-chip {
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  color: #334155;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.paper-brief-takeaway {
+  padding: 0.75rem 0.95rem;
+  border-left: 4px solid #5138d6;
+  background: #f5f3ff;
+  border-radius: 0 6px 6px 0;
+  margin-bottom: 1rem;
+  break-inside: avoid;
+}
+
+.paper-brief-takeaway-label {
+  display: block;
+  font-family: "Inter", "Segoe UI", Arial, sans-serif;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #5138d6;
+  margin-bottom: 0.25rem;
+}
+
+.paper-brief-takeaway p {
+  margin: 0;
+  font-size: 11.5pt;
+  font-weight: 600;
+  color: #1e1b4b;
+}
+
+.paper-brief-section {
+  margin-bottom: 0.9rem;
+}
+
+.paper-brief-section h3 {
+  margin: 0 0 0.32rem;
+  font-family: "Inter", "Segoe UI", Arial, sans-serif;
+  font-size: 11pt;
+  font-weight: 700;
+  color: #1e293b;
+  border-bottom: 1px solid #e2e8f0;
+  padding-bottom: 0.2rem;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.paper-brief-section p {
+  margin: 0;
+  font-size: 11pt;
+  text-align: justify;
+  color: #1e293b;
+}
+
+.paper-brief-section ul {
+  margin: 0.2rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.paper-brief-section li {
+  margin-bottom: 0.3rem;
+  font-size: 11pt;
+  text-align: justify;
+  color: #1e293b;
+  break-inside: avoid;
+}
+
+.paper-brief-citations {
+  margin-top: 1rem;
+  padding-top: 0.7rem;
+  border-top: 1.5px solid #cbd5e1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  break-inside: avoid;
+}
+
+.paper-brief-citations h3 {
+  margin: 0 0 0.2rem;
+  font-family: "Inter", "Segoe UI", Arial, sans-serif;
+  font-size: 10.5pt;
+  font-weight: 700;
+  color: #1e293b;
+}
+
+.paper-brief-citation-row {
+  padding: 0.45rem 0.65rem;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 5px;
+  font-size: 9.8pt;
+  line-height: 1.45;
+  color: #334155;
+}
+
+.paper-brief-citation-tag {
+  display: inline-block;
+  font-family: "Inter", "Segoe UI", Arial, sans-serif;
+  font-size: 9.5px;
+  font-weight: 800;
+  color: #5138d6;
+  margin-right: 0.4rem;
+}
+
+.paper-brief-footer-note {
+  margin-top: 1rem;
+  padding-top: 0.5rem;
+  border-top: 1px dashed #cbd5e1;
+  font-family: "Inter", "Segoe UI", Arial, sans-serif;
+  font-size: 9.5px;
+  color: #64748b;
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+/* Portal in A4 sạch tách biệt hoàn toàn với #root */
+.paper-summary-print-portal {
+  display: none;
+}
+
+@page paper-summary-a4 {
+  size: A4 portrait;
+  margin: 0mm;
+}
+
+@media print {
+  body.printing-paper-summary-brief #root {
+    display: none !important;
+  }
+
+  body.printing-paper-summary-brief .paper-summary-print-portal {
+    display: block !important;
+    page: paper-summary-a4;
+    background: #ffffff !important;
+  }
+
+  body.printing-paper-summary-brief .paper-summary-print-portal .paper-brief-sheet {
+    max-width: none !important;
+    width: 100% !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    padding: 16mm 18mm !important;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
+
+  body.printing-paper-summary-brief .paper-summary-print-portal .paper-brief-takeaway,
+  body.printing-paper-summary-brief .paper-summary-print-portal .paper-brief-citation-row {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
+
+@media (max-width: 720px) {
+  .paper-brief-sheet {
+    padding: 1.25rem;
+  }
+
+  .paper-brief-title {
+    font-size: 1.2rem;
+  }
+}

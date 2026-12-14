@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
+	"openresearch-backend/configs"
 	projectmodel "openresearch-backend/models/project"
 	taskmodel "openresearch-backend/models/task"
 	projectrepo "openresearch-backend/repo/project"
@@ -42,17 +46,22 @@ type Service interface {
 	ListComments(ctx context.Context, userID uint, projectID uint, taskID uint) ([]taskmodel.TaskCommentResponse, *ServiceError)
 	AddComment(ctx context.Context, userID uint, projectID uint, taskID uint, req taskmodel.CreateCommentRequest) ([]taskmodel.TaskCommentResponse, *ServiceError)
 	DeleteComment(ctx context.Context, userID uint, projectID uint, taskID uint, commentID uint) ([]taskmodel.TaskCommentResponse, *ServiceError)
+	SendProjectDeadlineReminders(ctx context.Context, userID uint, projectID uint) (int, int, *ServiceError)
+	StartBackgroundDeadlineReminderWorker()
 }
 
 type service struct {
-	taskRepo    taskrepo.Repository
-	projectRepo projectrepo.Repository
+	taskRepo        taskrepo.Repository
+	projectRepo     projectrepo.Repository
+	reminderMu      sync.Mutex
+	sentReminderLog map[string]string
 }
 
 func NewService(taskRepo taskrepo.Repository, projectRepo projectrepo.Repository) Service {
 	return &service{
-		taskRepo:    taskRepo,
-		projectRepo: projectRepo,
+		taskRepo:        taskRepo,
+		projectRepo:     projectRepo,
+		sentReminderLog: make(map[string]string),
 	}
 }
 
@@ -371,6 +380,41 @@ func (s *service) CreateTask(ctx context.Context, userID uint, projectID uint, r
 			Err:        err,
 		}
 	}
+
+	// Gửi Email thông báo công việc mới cho thành viên được giao bằng 1 phiên SMTP duy nhất (best-effort ở nền)
+	if configs.LoadMailerConfig().IsConfigured() && len(created.Assignees) > 0 {
+		var batch []configs.EmailMessage
+		for _, a := range created.Assignees {
+			toEmail := strings.TrimSpace(a.Email)
+			if toEmail == "" {
+				continue
+			}
+			batch = append(batch, configs.BuildTaskAssignedEmail(
+				toEmail,
+				a.UserName,
+				proj.Code,
+				proj.Name,
+				created.Title,
+				created.DueDate,
+				created.PriorityLabel,
+				"Chủ nhiệm đề tài",
+			))
+		}
+		if len(batch) > 0 {
+			taskID := created.ID
+			go func() {
+				sendCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				defer cancel()
+				errs := configs.SendBatchEmails(sendCtx, batch)
+				for idx, mailErr := range errs {
+					if mailErr != nil {
+						log.Printf("[Mail] Lỗi gửi email giao việc task=%d tới %s: %v", taskID, batch[idx].To, mailErr)
+					}
+				}
+			}()
+		}
+	}
+
 	return created, nil
 }
 
@@ -928,4 +972,181 @@ func (s *service) DeleteComment(ctx context.Context, userID uint, projectID uint
 		return nil, &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể tải lại danh sách bình luận", Err: err}
 	}
 	return comments, nil
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Khử trùng trong RAM tránh gửi lặp Email nhắc hạn nhiều lần cùng ngày
+// - Cách hoạt động : Lưu khóa "taskID:userID" kèm ngày YYYY-MM-DD, đồng thời dọn
+//                    các mục của ngày cũ mỗi khi kiểm tra.
+// - Lưu ý          : Nếu gửi thủ công bởi Chủ nhiệm, vẫn cập nhật lại dấu ngày hôm nay.
+// --------------------------------------------------------------------------
+func (s *service) shouldSendAutoReminder(taskID uint, assigneeID uint, today string) bool {
+	s.reminderMu.Lock()
+	defer s.reminderMu.Unlock()
+
+	if s.sentReminderLog == nil {
+		s.sentReminderLog = make(map[string]string)
+	}
+	for k, day := range s.sentReminderLog {
+		if day != today {
+			delete(s.sentReminderLog, k)
+		}
+	}
+	key := fmt.Sprintf("%d:%d", taskID, assigneeID)
+	if s.sentReminderLog[key] == today {
+		return false
+	}
+	return true
+}
+
+func (s *service) markReminderSent(taskID uint, assigneeID uint, today string) {
+	s.reminderMu.Lock()
+	defer s.reminderMu.Unlock()
+	if s.sentReminderLog == nil {
+		s.sentReminderLog = make(map[string]string)
+	}
+	key := fmt.Sprintf("%d:%d", taskID, assigneeID)
+	s.sentReminderLog[key] = today
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Chủ nhiệm kích hoạt gửi Email nhắc hạn thủ công cho 1 dự án ACTIVE
+// - Cách hoạt động : Xác nhận Owner + ACTIVE + SMTP cấu hình, lấy toàn bộ
+//                    công việc quá hạn/hạn hôm nay/còn <= 2 ngày để gửi email
+// - Lưu ý          : Trả về (số email gửi thành công, tổng số lượt cảnh báo)
+// --------------------------------------------------------------------------
+func (s *service) SendProjectDeadlineReminders(ctx context.Context, userID uint, projectID uint) (int, int, *ServiceError) {
+	proj, svcErr := s.requireProjectMembership(ctx, projectID, userID)
+	if svcErr != nil {
+		return 0, 0, svcErr
+	}
+	if !proj.IsOwner {
+		return 0, 0, &ServiceError{
+			StatusCode: http.StatusForbidden,
+			Message:    "Chỉ Chủ nhiệm đề tài mới có quyền gửi email nhắc hạn cho cả dự án",
+		}
+	}
+	if svcErr := requireProjectActive(proj); svcErr != nil {
+		return 0, 0, svcErr
+	}
+	if !configs.LoadMailerConfig().IsConfigured() {
+		return 0, 0, &ServiceError{
+			StatusCode: http.StatusBadRequest,
+			Message:    "Chưa cấu hình máy chủ SMTP (SMTP_HOST/SMTP_USER/SMTP_PASS) trong backend/.env",
+		}
+	}
+
+	alerts, err := s.taskRepo.ListDeadlineAlerts(ctx, projectID)
+	if err != nil {
+		return 0, 0, &ServiceError{
+			StatusCode: http.StatusInternalServerError,
+			Message:    "Không thể tổng hợp danh sách công việc đến hạn của dự án",
+			Err:        err,
+		}
+	}
+	if len(alerts) == 0 {
+		return 0, 0, nil
+	}
+
+	today := time.Now().Format("2006-01-02")
+	batch := make([]configs.EmailMessage, 0, len(alerts))
+	for _, al := range alerts {
+		batch = append(batch, configs.BuildTaskDeadlineReminderEmail(
+			al.AssigneeEmail,
+			al.AssigneeName,
+			al.ProjectCode,
+			al.ProjectName,
+			al.TaskTitle,
+			al.DueDate,
+			al.DeadlineLabel,
+		))
+	}
+
+	batchCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	errs := configs.SendBatchEmails(batchCtx, batch)
+
+	sentCount := 0
+	for idx, al := range alerts {
+		if mailErr := errs[idx]; mailErr != nil {
+			log.Printf("[Mail] Lỗi gửi nhắc hạn task=%d tới %s: %v", al.TaskID, al.AssigneeEmail, mailErr)
+			continue
+		}
+		sentCount++
+		s.markReminderSent(al.TaskID, al.AssigneeUserID, today)
+	}
+	return sentCount, len(alerts), nil
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Worker chạy nền định kỳ mỗi 6 giờ tự động gửi Email nhắc hạn 3 cấp
+// - Cách hoạt động : Kiểm tra biến AUTO_REMINDER_WORKER (đặt "false" trong make dev
+//                    để không tự động bắn email lúc dev); khi bật, chờ 20s rồi
+//                    quét toàn bộ dự án ACTIVE và gửi theo lô trên 1 phiên SMTP.
+// - Lưu ý          : Bỏ qua êm ái nếu chưa cấu hình SMTP hoặc AUTO_REMINDER_WORKER=false
+// --------------------------------------------------------------------------
+func (s *service) StartBackgroundDeadlineReminderWorker() {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("AUTO_REMINDER_WORKER")), "false") {
+		log.Println("[Task Reminder Worker] Tạm tắt chạy tự động trong môi trường dev (AUTO_REMINDER_WORKER=false); nút Nhắc hạn Email thủ công vẫn hoạt động.")
+		return
+	}
+
+	runOnce := func() {
+		if !configs.LoadMailerConfig().IsConfigured() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+
+		alerts, err := s.taskRepo.ListDeadlineAlerts(ctx, 0)
+		if err != nil {
+			log.Printf("[Task Reminder Worker] Lỗi truy vấn danh sách công việc đến hạn: %v", err)
+			return
+		}
+		if len(alerts) == 0 {
+			return
+		}
+
+		today := time.Now().Format("2006-01-02")
+		pending := make([]taskmodel.TaskDeadlineAlert, 0, len(alerts))
+		batch := make([]configs.EmailMessage, 0, len(alerts))
+		for _, al := range alerts {
+			if !s.shouldSendAutoReminder(al.TaskID, al.AssigneeUserID, today) {
+				continue
+			}
+			pending = append(pending, al)
+			batch = append(batch, configs.BuildTaskDeadlineReminderEmail(
+				al.AssigneeEmail,
+				al.AssigneeName,
+				al.ProjectCode,
+				al.ProjectName,
+				al.TaskTitle,
+				al.DueDate,
+				al.DeadlineLabel,
+			))
+		}
+		if len(batch) == 0 {
+			return
+		}
+
+		errs := configs.SendBatchEmails(ctx, batch)
+		for idx, al := range pending {
+			if mailErr := errs[idx]; mailErr != nil {
+				log.Printf("[Task Reminder Worker] Không gửi được email tới %s: %v", al.AssigneeEmail, mailErr)
+				continue
+			}
+			s.markReminderSent(al.TaskID, al.AssigneeUserID, today)
+		}
+	}
+
+	// Chờ 20 giây để MySQL và HTTP server ổn định rồi quét lượt đầu
+	timer := time.NewTimer(20 * time.Second)
+	<-timer.C
+	runOnce()
+
+	ticker := time.NewTicker(6 * time.Hour)
+	defer ticker.Stop()
+	for range ticker.C {
+		runOnce()
+	}
 }

@@ -26,6 +26,8 @@ const PaperDetailPage = () => {
   const {
     papers,
     openAddPaperModal,
+    openPaperSummaryPdfModal,
+    getCachedPaperSummaryBrief,
     showToast,
     setAiOpen,
     setAiContext,
@@ -39,6 +41,8 @@ const PaperDetailPage = () => {
   const [apiPaper, setApiPaper] = useState(null);
   const [fetchingDetail, setFetchingDetail] = useState(false);
   const [fetchError, setFetchError] = useState("");
+  const [accessDenied, setAccessDenied] = useState(false);
+  const [generatedBrief, setGeneratedBrief] = useState(null);
   const tabsWrapperRef = useRef(null);
 
   const decodedId = id ? decodeURIComponent(id) : "";
@@ -93,6 +97,8 @@ const PaperDetailPage = () => {
 
   // Nếu URL là ID số nguyên (bài đã lưu trong DB), gọi GET /api/research/:id khi chưa có cache hoặc để làm mới dự án liên kết
   useEffect(() => {
+    setAccessDenied(false);
+    setApiPaper(null);
     const isNumericDbId = /^\d+$/.test(decodedId);
     if (!isNumericDbId) return undefined;
 
@@ -108,7 +114,23 @@ const PaperDetailPage = () => {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          if (!cachedOrLocalPaper) {
+          if (res.status === 403) {
+            if (!cancelled) {
+              setAccessDenied(true);
+              setApiPaper(null);
+              setFetchError(
+                data.message ||
+                  "Bạn không có quyền truy cập vào tài liệu nội bộ hoặc tài liệu giới hạn này.",
+              );
+              try {
+                sessionStorage.removeItem(SELECTED_PAPER_KEY);
+              } catch {
+                // Bỏ qua lỗi xóa storage
+              }
+            }
+            return;
+          }
+          if (!cachedOrLocalPaper && !cancelled) {
             setFetchError(
               data.message || "Không tìm thấy thông tin bài báo trong hệ thống.",
             );
@@ -117,6 +139,7 @@ const PaperDetailPage = () => {
         }
         if (!cancelled) {
           const normalized = normalizeDocumentRecord(data);
+          setAccessDenied(false);
           setApiPaper(normalized);
           try {
             sessionStorage.setItem(SELECTED_PAPER_KEY, JSON.stringify(normalized));
@@ -179,7 +202,37 @@ const PaperDetailPage = () => {
       );
   }, [apiPaper?.researchDocumentId, cachedOrLocalPaper?.researchDocumentId, decodedId]);
 
-  const paper = apiPaper || cachedOrLocalPaper;
+  const paper = accessDenied ? null : apiPaper || cachedOrLocalPaper;
+
+  useEffect(() => {
+    if (!paper) {
+      setGeneratedBrief(null);
+      return undefined;
+    }
+    const cached = getCachedPaperSummaryBrief(paper);
+    setGeneratedBrief(cached || null);
+
+    const handleBriefGenerated = (event) => {
+      const detail = event?.detail;
+      if (!detail?.brief) return;
+      const matchDocId =
+        paper.researchDocumentId &&
+        detail.docId &&
+        Number(detail.docId) === Number(paper.researchDocumentId);
+      const matchTitle =
+        detail.brief.title &&
+        paper.title &&
+        detail.brief.title.trim().toLowerCase() === paper.title.trim().toLowerCase();
+      if (matchDocId || matchTitle) {
+        setGeneratedBrief(detail.brief);
+      }
+    };
+
+    window.addEventListener("openresearch:paper-summary-generated", handleBriefGenerated);
+    return () => {
+      window.removeEventListener("openresearch:paper-summary-generated", handleBriefGenerated);
+    };
+  }, [paper, getCachedPaperSummaryBrief]);
 
   useEffect(() => {
     if (paper) {
@@ -207,11 +260,18 @@ const PaperDetailPage = () => {
   );
 
   const aiSummary = useMemo(() => {
+    if (generatedBrief?.research_problem) {
+      return {
+        researchProblem: generatedBrief.research_problem,
+        methodology: generatedBrief.methodology,
+        practicalSignificance: generatedBrief.practical_relevance,
+      };
+    }
     if (paper?.aiSummary && paper.aiSummary.researchProblem) {
       return paper.aiSummary;
     }
     return null;
-  }, [paper?.aiSummary]);
+  }, [generatedBrief, paper?.aiSummary]);
 
   useEffect(() => {
     setAiScope({
@@ -271,7 +331,7 @@ const PaperDetailPage = () => {
             className="material-symbols-outlined"
             style={{ fontSize: "48px", color: "#dc2626" }}
           >
-            article_off
+            {accessDenied ? "lock" : "article_off"}
           </span>
           <h2
             style={{
@@ -281,7 +341,9 @@ const PaperDetailPage = () => {
               marginTop: "1rem",
             }}
           >
-            Không tìm thấy thông tin bài báo khoa học
+            {accessDenied
+              ? "Không có quyền truy cập tài liệu"
+              : "Không tìm thấy thông tin bài báo khoa học"}
           </h2>
           <p
             style={{
@@ -403,6 +465,23 @@ const PaperDetailPage = () => {
               style={{ background: "#f1f5f9", color: "#64748b", borderColor: "#e2e8f0" }}
             >
               Tài liệu tiêu chuẩn
+            </span>
+          )}
+
+          {paper.visibilityScope === "RESTRICTED" && (
+            <span
+              className="paper-openaccess-pill"
+              style={{ background: "#fef3c7", color: "#92400e", borderColor: "#fde68a" }}
+            >
+              Giới hạn ({Math.max(1, (paper.allowedUserIds || []).length)} người xem)
+            </span>
+          )}
+          {paper.visibilityScope === "PROJECT" && (
+            <span
+              className="paper-openaccess-pill"
+              style={{ background: "#eef2ff", color: "#3730a3", borderColor: "#c7d2fe" }}
+            >
+              Nội bộ dự án
             </span>
           )}
         </div>
@@ -616,20 +695,36 @@ const PaperDetailPage = () => {
             </button>
           </div>
 
-          {/* AI Summarize Button */}
-          <button
-            type="button"
-            onClick={handleAiSummarize}
-            className="paper-btn-ai-hero"
-          >
-            <span
-              className="material-symbols-outlined"
-              style={{ fontSize: "18px" }}
+          {/* AI Summarize & Export PDF Brief Buttons */}
+          <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              onClick={handleAiSummarize}
+              className="paper-btn-ai-hero"
             >
-              auto_awesome
-            </span>
-            <span>Tóm tắt bằng AI</span>
-          </button>
+              <span
+                className="material-symbols-outlined"
+                style={{ fontSize: "18px" }}
+              >
+                auto_awesome
+              </span>
+              <span>Hỏi đáp Tóm tắt AI</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openPaperSummaryPdfModal(paper)}
+              className="paper-btn-secondary"
+              title="Tạo Phiếu Tóm tắt Học thuật & Lưu thành tệp PDF A4"
+            >
+              <span
+                className="material-symbols-outlined"
+                style={{ fontSize: "18px", color: "#5138d6" }}
+              >
+                picture_as_pdf
+              </span>
+              <span>Xuất PDF Tóm tắt</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -706,7 +801,23 @@ const PaperDetailPage = () => {
                     </p>
                   </div>
                 </div>
-                <span className="paper-ai-summary-tag">Academic Summary</span>
+                <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    onClick={() => openPaperSummaryPdfModal(paper)}
+                    className="paper-btn-secondary"
+                    style={{ padding: "0.3rem 0.65rem", fontSize: "11px" }}
+                  >
+                    <span
+                      className="material-symbols-outlined"
+                      style={{ fontSize: "14px", color: "#5138d6" }}
+                    >
+                      picture_as_pdf
+                    </span>
+                    <span>Xuất PDF Tóm tắt</span>
+                  </button>
+                  <span className="paper-ai-summary-tag">Academic Summary</span>
+                </div>
               </div>
 
               {aiSummary ? (
@@ -760,19 +871,35 @@ const PaperDetailPage = () => {
                     vấn đề nghiên cứu, phương pháp luận và đóng góp thực tiễn trực
                     tiếp từ bài báo.
                   </p>
-                  <button
-                    type="button"
-                    onClick={handleAiSummarize}
-                    className="paper-ai-cta-btn"
-                  >
-                    <span
-                      className="material-symbols-outlined"
-                      style={{ fontSize: "16px" }}
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      onClick={() => openPaperSummaryPdfModal(paper)}
+                      className="paper-ai-cta-btn"
                     >
-                      auto_awesome
-                    </span>
-                    <span>Tóm tắt bằng AI ngay</span>
-                  </button>
+                      <span
+                        className="material-symbols-outlined"
+                        style={{ fontSize: "16px" }}
+                      >
+                        picture_as_pdf
+                      </span>
+                      <span>Tạo &amp; Xuất PDF Tóm tắt</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleAiSummarize}
+                      className="paper-btn-secondary"
+                      style={{ padding: "0.48rem 0.85rem", fontSize: "0.8125rem" }}
+                    >
+                      <span
+                        className="material-symbols-outlined"
+                        style={{ fontSize: "16px", color: "#5138d6" }}
+                      >
+                        auto_awesome
+                      </span>
+                      <span>Hỏi AI trong Chat</span>
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

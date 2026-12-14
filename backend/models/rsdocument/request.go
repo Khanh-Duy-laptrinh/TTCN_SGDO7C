@@ -86,3 +86,32 @@ type SaveReferenceRequest struct {
 	PdfURL             string      `json:"pdfUrl"`
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Metadata kèm theo khi nhà nghiên cứu tải tệp PDF trực tiếp từ máy
+// - Cách hoạt động : Đọc từ Multipart FormData cùng tệp nhị phân PDF <= 15MB
+// - Lưu ý          : Tái sử dụng bảng research_document & reference_document (20 bảng)
+// --------------------------------------------------------------------------
+type UploadPDFMetadataInput struct {
+	ProjectID        uint
+	OriginalFilename string
+	Title            string
+	Authors          string
+	PublicationYear  uint16
+	Venue            string
+	DOI              string
+	Abstract         string
+	VisibilityScope  string
+	AllowedUserIDs   []uint
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Payload cập nhật phân quyền hiển thị cho tài liệu PDF đã tải lên
+// - Cách hoạt động : Cho phép chọn 1 trong 3 mức (PUBLIC | PROJECT | RESTRICTED)
+//                    kèm mảng allowed_user_ids khi giới hạn thành viên cụ thể
+// - Lưu ý          : Chỉ Người tải lên hoặc Chủ nhiệm chính mới có quyền gọi API này
+// --------------------------------------------------------------------------
+type UpdateDocumentVisibilityRequest struct {
+	VisibilityScope string `json:"visibility_scope" binding:"required"`
+	AllowedUserIDs  []uint `json:"allowed_user_ids"`
+}
+

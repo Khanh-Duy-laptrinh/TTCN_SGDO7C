@@ -2,6 +2,7 @@ package paper
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -52,6 +53,9 @@ func parseUintParam(raw string) (uint, error) {
 }
 
 func respondServiceError(c *gin.Context, err *paperservice.ServiceError) {
+	if err.StatusCode >= http.StatusInternalServerError && err.Err != nil {
+		log.Printf("[Paper] Lỗi nội bộ (%d): %v", err.StatusCode, err.Err)
+	}
 	c.JSON(err.StatusCode, gin.H{
 		"message": err.Message,
 	})
@@ -134,7 +138,6 @@ func (ctrl *Controller) CreatePaper(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Dữ liệu khởi tạo bản thảo không hợp lệ",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -174,7 +177,6 @@ func (ctrl *Controller) UpdatePaper(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Dữ liệu cập nhật bản thảo không hợp lệ",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -209,7 +211,6 @@ func (ctrl *Controller) SaveVersionContent(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Nội dung phiên bản không hợp lệ",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -230,7 +231,6 @@ func (ctrl *Controller) CreateVersionSnapshot(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Vui lòng nhập tóm tắt thay đổi cho phiên bản mới (tối thiểu 2 ký tự)",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -268,6 +268,87 @@ func (ctrl *Controller) GetPaperHistory(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"history": history,
 	})
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Chạy kiểm tra tương đồng nội bộ theo phiên bản đang mở
+// - Cách hoạt động : Bind version_id/scope/force, gọi Service sau khi xác thực thành viên
+// - Lưu ý          : Trả 200 nếu dùng lại báo cáo khớp content+corpus, trả 202 nếu đang quét nền
+// --------------------------------------------------------------------------
+func (ctrl *Controller) StartIntegrityCheck(c *gin.Context) {
+	userID, projectID, paperID, _, ok := extractPaperRouteContext(c, true, false)
+	if !ok {
+		return
+	}
+	var req papermodel.StartIntegrityCheckRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Dữ liệu kiểm tra tương đồng không hợp lệ"})
+		return
+	}
+	result, reused, svcErr := ctrl.service.StartIntegrityCheck(c.Request.Context(), userID, projectID, paperID, req)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+	statusCode := http.StatusAccepted
+	if reused && result.Status == papermodel.IntegrityStatusCompleted {
+		statusCode = http.StatusOK
+	}
+	c.JSON(statusCode, result)
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Liệt kê báo cáo tương đồng của một phiên bản bản thảo
+// - Cách hoạt động : Bắt buộc version_id và xác thực thành viên ACTIVE của dự án
+// - Lưu ý          : Trả kèm is_current & is_corpus_current, không tự kết luận đạo văn
+// --------------------------------------------------------------------------
+func (ctrl *Controller) ListIntegrityChecks(c *gin.Context) {
+	userID, projectID, paperID, _, ok := extractPaperRouteContext(c, true, false)
+	if !ok {
+		return
+	}
+	var versionID uint
+	if raw := strings.TrimSpace(c.Query("version_id")); raw != "" {
+		parsed, err := parseUintParam(raw)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"message": "Mã phiên bản không hợp lệ"})
+			return
+		}
+		versionID = parsed
+	}
+	if versionID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Vui lòng chọn phiên bản cần xem báo cáo"})
+		return
+	}
+	checks, svcErr := ctrl.service.ListIntegrityChecks(c.Request.Context(), userID, projectID, paperID, versionID)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"checks": checks})
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Đọc chi tiết & trạng thái xử lý một báo cáo tương đồng (Polling)
+// - Cách hoạt động : Frontend gọi định kỳ khi check đang ở PENDING / PROCESSING
+// - Lưu ý          : Kiểm tra quyền thành viên dự án trước khi trả kết quả
+// --------------------------------------------------------------------------
+func (ctrl *Controller) GetIntegrityCheck(c *gin.Context) {
+	userID, projectID, paperID, _, ok := extractPaperRouteContext(c, true, false)
+	if !ok {
+		return
+	}
+	checkID, err := parseUintParam(c.Param("checkId"))
+	if err != nil || checkID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Mã báo cáo tương đồng không hợp lệ"})
+		return
+	}
+	check, svcErr := ctrl.service.GetIntegrityCheck(c.Request.Context(), userID, projectID, paperID, checkID)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+	c.JSON(http.StatusOK, check)
 }
 
 // --------------------------------------------------------------------------
@@ -324,4 +405,28 @@ func (ctrl *Controller) ExportLaTeX(c *gin.Context) {
 	c.Header("X-Latex-Figures-Count", strconv.Itoa(result.FiguresCount))
 	c.Header("X-Latex-Warnings-Count", strconv.Itoa(len(result.Warnings)))
 	c.Data(http.StatusOK, "application/zip", result.ZipBytes)
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Cập nhật heartbeat hiện diện đồng tác giả đang mở cùng bản thảo
+// - Cách hoạt động : Nhận version_id (tùy chọn), cập nhật bảng hiện diện trong RAM
+//                    và trả danh sách đồng tác giả khác đang hoạt động (TTL 35 giây)
+// - Lưu ý          : Không lưu xuống MySQL
+// --------------------------------------------------------------------------
+func (ctrl *Controller) TouchPresence(c *gin.Context) {
+	userID, projectID, paperID, _, ok := extractPaperRouteContext(c, true, false)
+	if !ok {
+		return
+	}
+	var req papermodel.TouchPresenceRequest
+	_ = c.ShouldBindJSON(&req)
+
+	peers, svcErr := ctrl.service.TouchPaperPresence(c.Request.Context(), userID, projectID, paperID, req.VersionID, req.Action)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"peers": peers,
+	})
 }

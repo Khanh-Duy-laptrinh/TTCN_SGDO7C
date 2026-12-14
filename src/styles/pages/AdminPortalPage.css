@@ -674,6 +674,7 @@
 
 .admin-section-inputs {
   flex: 1;
+  min-width: 0;
   display: grid;
   gap: 6px;
 }

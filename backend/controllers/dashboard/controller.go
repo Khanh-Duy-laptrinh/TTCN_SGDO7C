@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"log"
 	"net/http"
 
 	dashservice "openresearch-backend/services/dashboard"
@@ -42,9 +43,9 @@ func (ctrl *Controller) LoadDashboard(c *gin.Context) {
 
 	res, err := ctrl.service.LoadDashboardData(c.Request.Context(), userID)
 	if err != nil {
+		log.Printf("[Dashboard] Lỗi tải dữ liệu dashboard user=%d: %v", userID, err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"message": "Không thể tải dữ liệu dashboard",
-			"error":   err.Error(),
 		})
 		return
 	}

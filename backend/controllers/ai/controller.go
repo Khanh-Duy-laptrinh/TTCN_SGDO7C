@@ -20,6 +20,8 @@ type Controller interface {
 	SendChat(c *gin.Context)
 	SyncProjectReferences(c *gin.Context)
 	SyncSingleReference(c *gin.Context)
+	GenerateProjectReferenceMindmap(c *gin.Context)
+	GeneratePaperSummaryBrief(c *gin.Context)
 }
 
 type controller struct {
@@ -231,6 +233,46 @@ func (ctrl *controller) SyncSingleReference(c *gin.Context) {
 	res, svcErr := ctrl.service.SyncProjectReferences(c.Request.Context(), userID, pid, uint(did))
 	if svcErr != nil {
 		handleServiceError(c, svcErr, "Không thể đồng bộ tài liệu sang Qdrant")
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+// GenerateProjectReferenceMindmap gọi AI gom cụm các tài liệu tham khảo của dự án thành sơ đồ Mindmap 3 tầng
+func (ctrl *controller) GenerateProjectReferenceMindmap(c *gin.Context) {
+	userID, ok := extractUserID(c)
+	if !ok {
+		return
+	}
+	pid, err := parseProjectIDParam(c.Param("id"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Mã dự án không hợp lệ"})
+		return
+	}
+
+	res, svcErr := ctrl.service.GenerateProjectReferenceMindmap(c.Request.Context(), userID, pid)
+	if svcErr != nil {
+		handleServiceError(c, svcErr, "Không thể tạo sơ đồ tư duy từ tài liệu dự án")
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+// GeneratePaperSummaryBrief tổng hợp Phiếu Tóm tắt Học thuật có cấu trúc cho 1 bài báo để xem & xuất file PDF
+func (ctrl *controller) GeneratePaperSummaryBrief(c *gin.Context) {
+	userID, ok := extractUserID(c)
+	if !ok {
+		return
+	}
+	var req aimodel.PaperSummaryBriefRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Dữ liệu yêu cầu tóm tắt bài báo không hợp lệ"})
+		return
+	}
+
+	res, svcErr := ctrl.service.GeneratePaperSummaryBrief(c.Request.Context(), userID, req)
+	if svcErr != nil {
+		handleServiceError(c, svcErr, "Không thể tạo phiếu tóm tắt bài báo")
 		return
 	}
 	c.JSON(http.StatusOK, res)

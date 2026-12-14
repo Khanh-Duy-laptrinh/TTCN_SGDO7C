@@ -47,33 +47,37 @@ type WorkAuthorInfo struct {
 }
 
 type EntitySearchResult struct {
-	ID              uint         `json:"id" gorm:"primaryKey"`
-	Source          string       `json:"source"`
-	InSystem        bool         `json:"in_system"`
-	OpenAlexID      string       `json:"openalex_id"`
-	ArxivID         string       `json:"arxiv_id,omitempty"`
-	Title           string       `json:"title" gorm:"size:500;not null"`
-	Authors         string       `json:"authors" gorm:"type:json"`
-	Abstract        string       `json:"abstract"`
-	PublicationYear uint16       `json:"publication_year"`
-	Venue           string       `json:"venue" gorm:"size:500"` // Tạp chí/hội nghị
-	Volume          string       `json:"volume,omitempty"`
-	Issue           string       `json:"issue,omitempty"`
-	FirstPage       string       `json:"first_page,omitempty"`
-	LastPage        string       `json:"last_page,omitempty"`
-	Publisher       string       `json:"publisher,omitempty"`
-	ISSN            string       `json:"issn,omitempty"`
-	Language        string       `json:"language,omitempty"`
-	DOI             string       `json:"doi" gorm:"size:255;index"`     // mã định danh vĩnh viễn
-	CitationCount   uint64       `json:"citation_count"`                // Số lần trích dẫn
-	IsOpenAccess    bool         `json:"is_open_access"`                // Bài có toàn văn mở hay không
-	OAStatus        string       `json:"oa_status"`                     // Trạng thái OA (gold, green, hybrid, bronze, closed)
-	DocumentType    string       `json:"document_type,omitempty"`
-	OpenAccessURL   string       `json:"open_access_url"`               // URL bản mở trực tiếp từ OpenAlex
-	DocumentURL     string       `json:"document_url" gorm:"size:2048"` // Trang gốc nhà xuất bản / DOI
-	FileURL         string       `json:"file_url" gorm:"size:2048"`     // Đường dẫn file PDF hợp lệ (rỗng nếu không có)
-	HasPDF          bool         `json:"has_pdf"`                       // Cờ xác nhận có URL PDF thực sự
-	Projects        []ProjectTag `json:"projects,omitempty"`            // Các dự án của user đang lưu bài này
+	ID                  uint         `json:"id" gorm:"primaryKey"`
+	AddedBy             *uint        `json:"added_by,omitempty"`
+	Source              string       `json:"source"`
+	VisibilityScope     string       `json:"visibility_scope"`
+	AllowedUserIDs      []uint       `json:"allowed_user_ids,omitempty"`
+	CanManageVisibility bool         `json:"can_manage_visibility"`
+	InSystem            bool         `json:"in_system"`
+	OpenAlexID          string       `json:"openalex_id"`
+	ArxivID             string       `json:"arxiv_id,omitempty"`
+	Title               string       `json:"title" gorm:"size:500;not null"`
+	Authors             string       `json:"authors" gorm:"type:json"`
+	Abstract            string       `json:"abstract"`
+	PublicationYear     uint16       `json:"publication_year"`
+	Venue               string       `json:"venue" gorm:"size:500"` // Tạp chí/hội nghị
+	Volume              string       `json:"volume,omitempty"`
+	Issue               string       `json:"issue,omitempty"`
+	FirstPage           string       `json:"first_page,omitempty"`
+	LastPage            string       `json:"last_page,omitempty"`
+	Publisher           string       `json:"publisher,omitempty"`
+	ISSN                string       `json:"issn,omitempty"`
+	Language            string       `json:"language,omitempty"`
+	DOI                 string       `json:"doi" gorm:"size:255;index"`     // mã định danh vĩnh viễn
+	CitationCount       uint64       `json:"citation_count"`                // Số lần trích dẫn
+	IsOpenAccess        bool         `json:"is_open_access"`                // Bài có toàn văn mở hay không
+	OAStatus            string       `json:"oa_status"`                     // Trạng thái OA (gold, green, hybrid, bronze, closed)
+	DocumentType        string       `json:"document_type,omitempty"`
+	OpenAccessURL       string       `json:"open_access_url"`               // URL bản mở trực tiếp từ OpenAlex
+	DocumentURL         string       `json:"document_url" gorm:"size:2048"` // Trang gốc nhà xuất bản / DOI
+	FileURL             string       `json:"file_url" gorm:"size:2048"`     // Đường dẫn file PDF hợp lệ (rỗng nếu không có)
+	HasPDF              bool         `json:"has_pdf"`                       // Cờ xác nhận có URL PDF thực sự
+	Projects            []ProjectTag `json:"projects,omitempty"`            // Các dự án của user đang lưu bài này
 }
 
 type WorkItem struct { // Mô tả một bài báo từ OpenAlex API

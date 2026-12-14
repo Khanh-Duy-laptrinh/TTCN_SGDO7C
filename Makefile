@@ -2,7 +2,7 @@
 
 dev:
 	-docker compose up -d qdrant
-	powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process powershell -ArgumentList @('-NoExit','-Command','Set-Location -LiteralPath ''$(CURDIR)\backend''; go run .\cmd\server\main.go')"
+	powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $$_.OwningProcess -Force -ErrorAction SilentlyContinue }; Start-Process powershell -ArgumentList @('-NoExit','-Command','Set-Location -LiteralPath ''$(CURDIR)\backend''; $$env:AUTO_REMINDER_WORKER=''false''; go run .\cmd\server\main.go')"
 	npm run dev
 
 frontend:

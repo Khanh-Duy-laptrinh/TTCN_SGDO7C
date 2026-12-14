@@ -1,3 +1,7 @@
+const ACADEMIC_API_BASE = (
+  import.meta.env.VITE_API_BASE_URL || "http://localhost:8080"
+).replace(/\/$/, "");
+
 function formatCitation(authorShort, year, index, format) {
   if (format === "IEEE") {
     return `[${index}]`;
@@ -202,7 +206,9 @@ function normalizeDocumentRecord(item = {}) {
     .replace(/^https?:\/\/(dx\.)?doi\.org\//i, "");
   const publicationYear = Number(item.publication_year || item.year);
   const candidatePdf = item.file_url || item.pdfUrl || "";
-  const pdfUrl = hasValidPdfUrl(candidatePdf) ? String(candidatePdf).trim() : "";
+  const rawPdf = hasValidPdfUrl(candidatePdf) ? String(candidatePdf).trim() : "";
+  // Chuẩn hóa đường dẫn PDF nội bộ (/api/research/files/...) sang origin Backend để tải đúng từ cả Vite dev server (:3000) lẫn production
+  const pdfUrl = rawPdf.startsWith("/api/") ? `${ACADEMIC_API_BASE}${rawPdf}` : rawPdf;
   const documentUrl = String(
     item.document_url ||
       item.documentUrl ||
@@ -272,6 +278,21 @@ function normalizeDocumentRecord(item = {}) {
     processingError: String(
       item.processing_error || item.processingError || "",
     ).trim(),
+    addedBy: Number(item.added_by ?? item.addedBy) || null,
+    visibilityScope: String(
+      item.visibility_scope || item.visibilityScope || "PUBLIC",
+    )
+      .trim()
+      .toUpperCase(),
+    allowedUserIds: Array.isArray(item.allowed_user_ids || item.allowedUserIds)
+      ? (item.allowed_user_ids || item.allowedUserIds)
+          .map((id) => Number(id))
+          .filter((id) => Number.isInteger(id) && id > 0)
+      : [],
+    canManageVisibility: Boolean(
+      item.can_manage_visibility ?? item.canManageVisibility,
+    ),
+    restrictedMask: Boolean(item.restricted_mask ?? item.restrictedMask),
     projects: Array.isArray(item.projects) ? item.projects : [],
     referenceId: item.reference_id || item.referenceId || null,
   };

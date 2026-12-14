@@ -75,15 +75,20 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 	aiService := aiservice.NewService(aiRepo, projectRepo, qdrantClient, geminiClient)
 	researchService.SetDocumentIndexer(aiService)
 
-	// Tự động khởi tạo Admin mặc định nếu DB chưa có Admin & chuẩn hóa dữ liệu authors cũ
+	// Tự động khởi tạo Admin mặc định nếu DB chưa có Admin, kiểm tra schema phân quyền tài liệu & chuẩn hóa authors cũ
 	initCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := userService.BootstrapDefaultAdmin(initCtx); err != nil {
 		log.Printf("[Bootstrap Admin] Lỗi khởi tạo Admin mặc định: %v", err)
 	}
+	if err := researchRepo.EnsureVisibilitySchema(initCtx); err != nil {
+		log.Printf("[Document Visibility Schema] Lỗi đồng bộ cột phân quyền tài liệu: %v", err)
+	}
 	if err := researchRepo.NormalizeLegacyAuthors(initCtx); err != nil {
 		log.Printf("[Normalize Authors] Lỗi chuẩn hóa authors cũ: %v", err)
 	}
+	go taskService.StartBackgroundDeadlineReminderWorker()
+
 	// Khởi tạo trước collection Qdrant ở nền (không chặn server nếu Docker chưa bật)
 	go func() {
 		qCtx, qCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -104,6 +109,7 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 	aiController := aictrl.NewController(aiService)
 
 	router := gin.Default()
+	router.Use(middleware.SecurityHeadersMiddleware())
 
 	// --------------------------------------------------------------------------
 	// [CƠ CHẾ]: Cấu hình CORS Whitelist chặt chẽ bảo vệ cookie auth_token (HttpOnly)
@@ -148,11 +154,18 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 	adminGuard := middleware.AdminOnly(userRepo, roleRepo)
 	authMiddleware := middleware.AuthMiddleware()
 
+	// Bộ giới hạn tần suất (Rate Limit) bảo vệ các endpoint xác thực và AI Chat
+	loginRateLimit := middleware.RateLimitMiddleware("auth_login", 10, time.Minute)
+	registerRateLimit := middleware.RateLimitMiddleware("auth_register", 5, time.Minute)
+	otpRateLimit := middleware.RateLimitMiddleware("auth_otp", 5, time.Minute)
+	aiChatRateLimit := middleware.RateLimitMiddleware("ai_chat", 20, time.Minute)
+	pdfUploadRateLimit := middleware.RateLimitMiddleware("pdf_upload", 10, time.Minute)
+
 	// Routes cho Auth & Hồ sơ cá nhân
-	router.POST("/api/auth/register", userController.Register)
-	router.POST("/api/auth/login", userController.Login)
-	router.POST("/api/auth/forgot-password", userController.ForgotPassword)
-	router.POST("/api/auth/reset-password-otp", userController.ConfirmResetOTP)
+	router.POST("/api/auth/register", registerRateLimit, userController.Register)
+	router.POST("/api/auth/login", loginRateLimit, userController.Login)
+	router.POST("/api/auth/forgot-password", otpRateLimit, userController.ForgotPassword)
+	router.POST("/api/auth/reset-password-otp", otpRateLimit, userController.ConfirmResetOTP)
 	router.GET("/api/auth/me", authMiddleware, userController.GetMe)
 	router.POST("/api/auth/logout", userController.Logout)
 	router.PUT("/api/auth/profile", authMiddleware, userController.UpdateProfile)
@@ -202,16 +215,20 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 		projects.PATCH("/:id/members/:userId/role", projectController.UpdateProjectMemberRole)
 		projects.DELETE("/:id/members/:userId", projectController.RemoveProjectMember)
 
-		// Quản lý tài liệu tham khảo của dự án (Reference Documents) & đồng bộ kho Vector RAG
+		// Quản lý tài liệu tham khảo của dự án (Reference Documents), Phân quyền 3 cấp & AI Vector RAG / Mindmap
 		projects.GET("/:id/references", researchController.GetProjectReferences)
 		projects.POST("/:id/references", researchController.SaveReferenceToProject)
+		projects.POST("/:id/references/upload-pdf", pdfUploadRateLimit, researchController.UploadPDFReference)
+		projects.PUT("/:id/references/:docId/visibility", researchController.UpdateDocumentVisibility)
 		projects.DELETE("/:id/references/:docId", researchController.RemoveReferenceFromProject)
 		projects.POST("/:id/references/sync-rag", aiController.SyncProjectReferences)
 		projects.POST("/:id/references/:docId/sync-rag", aiController.SyncSingleReference)
+		projects.POST("/:id/references/mindmap", aiChatRateLimit, aiController.GenerateProjectReferenceMindmap)
 
 		// Quản lý công việc thành viên trong dự án (Project Tasks, Subtasks, Comments & Kanban)
 		projects.GET("/:id/tasks", taskController.ListTasks)
 		projects.POST("/:id/tasks", taskController.CreateTask)
+		projects.POST("/:id/task-reminders", taskController.RemindProjectDeadlines)
 		projects.PUT("/:id/tasks/:taskId", taskController.UpdateTask)
 		projects.PUT("/:id/tasks/:taskId/status", taskController.UpdateTaskStatus)
 		projects.POST("/:id/tasks/:taskId/media", taskController.AddTaskMedia)
@@ -234,12 +251,17 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 		projects.GET("/:id/papers/:paperId/versions/:versionId", paperController.GetVersionDetail)
 		projects.GET("/:id/papers/:paperId/history", paperController.GetPaperHistory)
 		projects.GET("/:id/papers/:paperId/export-latex", paperController.ExportLaTeX)
+		projects.POST("/:id/papers/:paperId/presence", paperController.TouchPresence)
+		projects.POST("/:id/papers/:paperId/integrity-checks", paperController.StartIntegrityCheck)
+		projects.GET("/:id/papers/:paperId/integrity-checks", paperController.ListIntegrityChecks)
+		projects.GET("/:id/papers/:paperId/integrity-checks/:checkId", paperController.GetIntegrityCheck)
 	}
 
 	// Routes cho Tìm kiếm & Lưu Tài liệu (yêu cầu đăng nhập + tài khoản Researcher ACTIVE)
 	search := router.Group("/api/research", authMiddleware, researcherGuard)
 	{
 		search.GET("", researchController.SearchDocuments)
+		search.GET("/files/:filename", researchController.StreamUploadedPDF)
 		search.GET("/:id", researchController.GetDocumentDetail)
 		search.POST("/reference", researchController.SaveReferenceToProject)
 	}
@@ -252,7 +274,8 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 		aiGroup.POST("/sessions", aiController.CreateSession)
 		aiGroup.GET("/sessions/:id/messages", aiController.GetSessionMessages)
 		aiGroup.DELETE("/sessions/:id", aiController.DeleteSession)
-		aiGroup.POST("/chat", aiController.SendChat)
+		aiGroup.POST("/chat", aiChatRateLimit, aiController.SendChat)
+		aiGroup.POST("/paper-summary-brief", aiChatRateLimit, aiController.GeneratePaperSummaryBrief)
 	}
 
 	return router

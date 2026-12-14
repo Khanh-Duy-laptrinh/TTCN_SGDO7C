@@ -186,14 +186,14 @@
   background: #ffffff;
   border-bottom: 1px solid #f1f5f9;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  overflow-x: auto;
+  gap: 5px 6px;
   flex-shrink: 0;
 }
 
 .ai-mode-pill {
-  padding: 3px 9px;
+  padding: 3px 8px;
   border-radius: 999px;
   border: 1px solid #e2e8f0;
   background: #f8fafc;
@@ -462,6 +462,46 @@
   border-radius: 4px;
   font-size: 11px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.ai-md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 6px 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.ai-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.ai-md-table th {
+  background: #f1f5f9;
+  color: #1e293b;
+  font-weight: 700;
+  padding: 7px 9px;
+  border-bottom: 1px solid #cbd5e1;
+}
+
+.ai-md-table td {
+  padding: 6px 9px;
+  color: #334155;
+  border-bottom: 1px solid #e2e8f0;
+  vertical-align: top;
+}
+
+.ai-md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.ai-md-table tbody tr:nth-child(even) {
+  background: #f8fafc;
 }
 
 /* RAG Sources Chips */
@@ -757,4 +797,71 @@
   to {
     transform: rotate(360deg);
   }
+}
+
+/* Git Merge summary card in AI chat bubble */
+.ai-edits-summary-card {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background-color: #fefce8;
+  border: 1px solid #facc15;
+  color: #713f12;
+  font-size: 11px;
+}
+
+.ai-edits-summary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.ai-edits-summary-badge {
+  font-weight: 700;
+  color: #854d0e;
+}
+
+.ai-edits-reapply-btn {
+  border: 1px solid #ca8a04;
+  background: #ffffff;
+  color: #854d0e;
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ai-edits-reapply-btn:hover {
+  background: #fef9c3;
+}
+
+.ai-edits-summary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ai-edits-summary-item {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  line-height: 1.4;
+}
+
+.ai-edits-item-index {
+  font-weight: 700;
+  color: #a16207;
+  flex-shrink: 0;
+}
+
+.ai-edits-item-text {
+  color: #422006;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }

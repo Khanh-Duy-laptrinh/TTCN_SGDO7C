@@ -1,26 +1,39 @@
 package rsdocument
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log"
+	"openresearch-backend/configs"
 	projectmodel "openresearch-backend/models/project"
 	rsd "openresearch-backend/models/rsdocument"
+	airepo "openresearch-backend/repo/ai"
 	projectrepo "openresearch-backend/repo/project"
 	repo "openresearch-backend/repo/rsdocument"
+	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"gorm.io/gorm"
 )
 
 var (
-	ErrUnauthorizedProject = errors.New("bạn không có quyền truy cập hoặc chỉnh sửa tài liệu tham khảo của dự án này")
-	ErrProjectNotFound     = errors.New("không tìm thấy dự án nghiên cứu")
-	ErrProjectNotActive    = errors.New("chỉ có thể thêm hoặc gỡ tài liệu tham khảo khi dự án đang ở trạng thái Đang tiến hành (ACTIVE)")
-	ErrDocumentNotFound    = errors.New("không tìm thấy tài liệu khoa học trong hệ thống")
+	ErrUnauthorizedProject     = errors.New("bạn không có quyền truy cập hoặc chỉnh sửa tài liệu tham khảo của dự án này")
+	ErrProjectNotFound         = errors.New("không tìm thấy dự án nghiên cứu")
+	ErrProjectNotActive        = errors.New("chỉ có thể thêm, gỡ hoặc phân quyền tài liệu tham khảo khi dự án đang ở trạng thái Đang tiến hành (ACTIVE)")
+	ErrDocumentNotFound        = errors.New("không tìm thấy tài liệu khoa học trong hệ thống")
+	ErrUnauthorizedPDFFile     = errors.New("bạn không có quyền truy cập tệp PDF nội bộ này")
+	ErrUnauthorizedDocument    = errors.New("Bạn không có quyền xem tài liệu riêng tư này")
+	ErrInvalidVisibilityScope  = errors.New("phạm vi phân quyền hiển thị không hợp lệ (chỉ chấp nhận PUBLIC, PROJECT hoặc RESTRICTED)")
+	ErrVisibilityOnlyForUpload = errors.New("chỉ tài liệu PDF tải lên từ máy mới hỗ trợ tùy chỉnh phân quyền hiển thị")
+	ErrCannotManageVisibility  = errors.New("chỉ người tải tài liệu lên hoặc Chủ nhiệm chính dự án mới được đổi phân quyền xem")
+	ErrSharedPublicDocLocked   = errors.New("tài liệu công khai này đang được dự án khác sử dụng làm tham khảo nên không thể thu hẹp quyền xem")
 )
 
 type DocumentIndexer interface {
@@ -31,6 +44,9 @@ type Service interface {
 	SearchDocuments(ctx context.Context, userID uint, filter rsd.DocumentFilter) (*rsd.SearchDocumentsResponse, error)
 	GetDocumentDetail(ctx context.Context, userID uint, docID uint) (*rsd.EntitySearchResult, error)
 	SaveReferenceToProject(ctx context.Context, userID uint, req rsd.SaveReferenceRequest) (*rsd.ReferenceDocumentResponse, bool, error)
+	UploadPDFReference(ctx context.Context, userID uint, meta rsd.UploadPDFMetadataInput, pdfBytes []byte) (*rsd.ReferenceDocumentResponse, bool, error)
+	UpdateDocumentVisibility(ctx context.Context, userID uint, projectID uint, docID uint, req rsd.UpdateDocumentVisibilityRequest) (*rsd.ReferenceDocumentResponse, error)
+	ResolveAuthorizedLocalPDF(ctx context.Context, userID uint, filename string) (string, error)
 	GetProjectReferences(ctx context.Context, userID uint, projectID uint) ([]rsd.ReferenceDocumentResponse, error)
 	RemoveReferenceFromProject(ctx context.Context, userID uint, projectID uint, docID uint) error
 	SetDocumentIndexer(indexer DocumentIndexer)
@@ -114,17 +130,17 @@ func convertOpenAlexResults(works []rsd.WorkItem) []rsd.EntitySearchResult {
 		cleanDOI := normalizeKey(work.DOI)
 		fileURL := resolveAccessiblePDFUrl(work)
 
-		docURL := strings.TrimSpace(work.PrimaryLocation.LandingPageURL)
+		docURL := rsd.SanitizeWebURL(work.PrimaryLocation.LandingPageURL)
 		if docURL == "" && cleanDOI != "" {
 			docURL = "https://doi.org/" + cleanDOI
 		}
 		if docURL == "" {
-			docURL = strings.TrimSpace(work.ID)
+			docURL = rsd.SanitizeWebURL(work.ID)
 		}
 
-		oaURL := strings.TrimSpace(work.OpenAccess.OaURL)
+		oaURL := rsd.SanitizeWebURL(work.OpenAccess.OaURL)
 		if oaURL == "" && work.BestOALocation != nil {
-			oaURL = strings.TrimSpace(work.BestOALocation.LandingPageURL)
+			oaURL = rsd.SanitizeWebURL(work.BestOALocation.LandingPageURL)
 		}
 
 		pubYear := uint16(0)
@@ -725,8 +741,16 @@ func (s *service) GetDocumentDetail(ctx context.Context, userID uint, docID uint
 		return nil, ErrDocumentNotFound
 	}
 
+	allowed, err := s.repo.CanUserViewDocument(ctx, doc.ID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, ErrUnauthorizedDocument
+	}
+
 	cleanFileURL := rsd.SanitizePDFURL(doc.FileURL)
-	docURL := strings.TrimSpace(doc.DocumentURL)
+	docURL := rsd.SanitizeWebURL(doc.DocumentURL)
 	if cleanFileURL != "" && !doc.IsOpenAccess && docURL != "" && strings.EqualFold(cleanFileURL, docURL) {
 		cleanFileURL = ""
 	}
@@ -734,33 +758,47 @@ func (s *service) GetDocumentDetail(ctx context.Context, userID uint, docID uint
 		docURL = "https://doi.org/" + rsd.NormalizeDOI(doc.DOI)
 	}
 
+	visScope, validVis := rsd.NormalizeVisibilityScope(doc.VisibilityScope, rsd.VisibilityPublic)
+	if !validVis {
+		visScope = rsd.VisibilityPublic
+	}
+	canManage := rsd.CanUserManageDocumentVisibility(*doc, userID, 0)
+	var allowedIDs []uint
+	if canManage {
+		allowedIDs = doc.AllowedUserIDs
+	}
+
 	res := &rsd.EntitySearchResult{
-		ID:              doc.ID,
-		Source:          strings.TrimSpace(doc.Source),
-		InSystem:        true,
-		OpenAlexID:      strings.TrimSpace(doc.OpenAlexID),
-		ArxivID:         strings.TrimSpace(doc.ArxivID),
-		Title:           strings.TrimSpace(doc.Title),
-		Authors:         doc.Authors,
-		Abstract:        strings.TrimSpace(doc.Abstract),
-		PublicationYear: doc.PublicationYear,
-		Venue:           strings.TrimSpace(doc.Venue),
-		Volume:          strings.TrimSpace(doc.Volume),
-		Issue:           strings.TrimSpace(doc.Issue),
-		FirstPage:       strings.TrimSpace(doc.FirstPage),
-		LastPage:        strings.TrimSpace(doc.LastPage),
-		Publisher:       strings.TrimSpace(doc.Publisher),
-		ISSN:            strings.TrimSpace(doc.ISSN),
-		Language:        strings.TrimSpace(doc.Language),
-		DOI:             rsd.NormalizeDOI(doc.DOI),
-		CitationCount:   doc.CitationCount,
-		IsOpenAccess:    doc.IsOpenAccess,
-		OAStatus:        strings.TrimSpace(doc.OAStatus),
-		DocumentType:    strings.TrimSpace(doc.DocumentType),
-		OpenAccessURL:   strings.TrimSpace(doc.OpenAccessURL),
-		DocumentURL:     docURL,
-		FileURL:         cleanFileURL,
-		HasPDF:          cleanFileURL != "",
+		ID:                  doc.ID,
+		AddedBy:             doc.AddedBy,
+		Source:              strings.TrimSpace(doc.Source),
+		VisibilityScope:     visScope,
+		AllowedUserIDs:      allowedIDs,
+		CanManageVisibility: canManage,
+		InSystem:            true,
+		OpenAlexID:          strings.TrimSpace(doc.OpenAlexID),
+		ArxivID:             strings.TrimSpace(doc.ArxivID),
+		Title:               strings.TrimSpace(doc.Title),
+		Authors:             doc.Authors,
+		Abstract:            strings.TrimSpace(doc.Abstract),
+		PublicationYear:     doc.PublicationYear,
+		Venue:               strings.TrimSpace(doc.Venue),
+		Volume:              strings.TrimSpace(doc.Volume),
+		Issue:               strings.TrimSpace(doc.Issue),
+		FirstPage:           strings.TrimSpace(doc.FirstPage),
+		LastPage:            strings.TrimSpace(doc.LastPage),
+		Publisher:           strings.TrimSpace(doc.Publisher),
+		ISSN:                strings.TrimSpace(doc.ISSN),
+		Language:            strings.TrimSpace(doc.Language),
+		DOI:                 rsd.NormalizeDOI(doc.DOI),
+		CitationCount:       doc.CitationCount,
+		IsOpenAccess:        doc.IsOpenAccess,
+		OAStatus:            strings.TrimSpace(doc.OAStatus),
+		DocumentType:        strings.TrimSpace(doc.DocumentType),
+		OpenAccessURL:       rsd.SanitizeWebURL(doc.OpenAccessURL),
+		DocumentURL:         docURL,
+		FileURL:             cleanFileURL,
+		HasPDF:              cleanFileURL != "",
 	}
 
 	if tagMap, err := s.repo.GetUserProjectTagsForDocuments(ctx, userID, []uint{doc.ID}); err == nil {
@@ -900,7 +938,7 @@ func (s *service) SaveReferenceToProject(
 	}
 	fileURL = rsd.SanitizePDFURL(fileURL)
 
-	docURL := strings.TrimSpace(req.DocumentURL)
+	docURL := rsd.SanitizeWebURL(req.DocumentURL)
 	if docURL == "" && strings.TrimSpace(req.DOI) != "" {
 		if cleanDOI := normalizeKey(req.DOI); cleanDOI != "" {
 			docURL = "https://doi.org/" + cleanDOI
@@ -917,12 +955,28 @@ func (s *service) SaveReferenceToProject(
 		source = "openalex"
 	}
 
-	// 3. Tìm kiếm bài báo trong research_document toàn cục
+	// 3. Tìm kiếm bài báo trong research_document toàn cục (chỉ tái sử dụng tài liệu hợp lệ)
 	var doc *rsd.Entity
 	if req.ResearchDocumentID > 0 {
-		doc, err = s.repo.FindDocumentByID(ctx, req.ResearchDocumentID)
+		candidate, err := s.repo.FindDocumentByID(ctx, req.ResearchDocumentID)
 		if err != nil {
 			return nil, false, err
+		}
+		if candidate != nil {
+			canView, viewErr := s.repo.CanUserViewDocument(ctx, candidate.ID, userID)
+			if viewErr != nil {
+				return nil, false, viewErr
+			}
+			isOwnUpload := candidate.AddedBy != nil && *candidate.AddedBy == userID
+			isPublic := strings.EqualFold(candidate.VisibilityScope, rsd.VisibilityPublic)
+			if !canView || (!isPublic && !isOwnUpload) {
+				// Nếu đang nằm sẵn trong chính dự án này thì cho phép giữ luồng alreadyExists, ngược lại chặn sao chép chéo dự án
+				_, alreadyInThisProj, _ := s.repo.CheckReferenceExists(ctx, req.ProjectID, candidate.ID)
+				if !alreadyInThisProj {
+					return nil, false, ErrUnauthorizedDocument
+				}
+			}
+			doc = candidate
 		}
 	}
 	if doc == nil {
@@ -932,7 +986,7 @@ func (s *service) SaveReferenceToProject(
 		}
 	}
 
-	// 4. Nếu chưa tồn tại trong research_document, tạo mới
+	// 4. Nếu chưa tồn tại trong research_document, tạo mới với phạm vi PUBLIC
 	if doc == nil {
 		now := time.Now()
 		var addedByPtr *uint
@@ -940,7 +994,7 @@ func (s *service) SaveReferenceToProject(
 			uid := userID
 			addedByPtr = &uid
 		}
-		openAccessURL := strings.TrimSpace(req.OpenAccessURL)
+		openAccessURL := rsd.SanitizeWebURL(req.OpenAccessURL)
 		if openAccessURL == "" && isOpenAccess {
 			openAccessURL = fileURL
 		}
@@ -948,6 +1002,8 @@ func (s *service) SaveReferenceToProject(
 		doc = &rsd.Entity{
 			AddedBy:           addedByPtr,
 			Source:            source,
+			VisibilityScope:   rsd.VisibilityPublic,
+			AllowedUserIDsRaw: nil,
 			OpenAlexID:        openAlexID,
 			SemanticScholarID: strings.TrimSpace(req.SemanticScholarID),
 			ArxivID:           strings.TrimSpace(req.ArxivID),
@@ -1004,6 +1060,15 @@ func (s *service) SaveReferenceToProject(
 	}
 
 	doc.FileURL = rsd.SanitizePDFURL(doc.FileURL)
+	if vis, ok := rsd.NormalizeVisibilityScope(doc.VisibilityScope, rsd.VisibilityPublic); ok {
+		doc.VisibilityScope = vis
+	} else {
+		doc.VisibilityScope = rsd.VisibilityPublic
+	}
+	doc.CanManageVisibility = rsd.CanUserManageDocumentVisibility(*doc, userID, proj.OwnerID)
+	if !doc.CanManageVisibility {
+		doc.AllowedUserIDs = nil
+	}
 
 	// 5. Kiểm tra bài báo đã được liên kết với dự án trong reference_document chưa
 	ref, alreadyExists, err := s.repo.CheckReferenceExists(ctx, req.ProjectID, doc.ID)
@@ -1048,7 +1113,11 @@ func (s *service) GetProjectReferences(ctx context.Context, userID uint, project
 	if !isMember {
 		return nil, ErrUnauthorizedProject
 	}
-	refs, err := s.repo.GetProjectReferences(ctx, projectID)
+	var projOwnerID uint
+	if proj, pErr := s.projectRepo.FindByID(ctx, projectID); pErr == nil && proj != nil {
+		projOwnerID = proj.OwnerID
+	}
+	refs, err := s.repo.GetProjectReferencesForUser(ctx, projectID, userID, projOwnerID)
 	if err != nil {
 		return nil, err
 	}
@@ -1059,6 +1128,8 @@ func (s *service) GetProjectReferences(ctx context.Context, userID uint, project
 			cleanPDF = ""
 		}
 		refs[i].Document.FileURL = cleanPDF
+		refs[i].Document.DocumentURL = rsd.SanitizeWebURL(refs[i].Document.DocumentURL)
+		refs[i].Document.OpenAccessURL = rsd.SanitizeWebURL(refs[i].Document.OpenAccessURL)
 	}
 	return refs, nil
 }
@@ -1082,5 +1153,639 @@ func (s *service) RemoveReferenceFromProject(ctx context.Context, userID uint, p
 		return ErrProjectNotActive
 	}
 	return s.repo.RemoveReference(ctx, projectID, docID)
+}
+
+var (
+	reUploadedPDFDOI  = regexp.MustCompile(`(?i)\b(10\.\d{4,9}/[^\s"<>\]\)\},;]+)`)
+	reUploadedPDFYear = regexp.MustCompile(`\b(19[5-9]\d|20[0-3]\d)\b`)
+)
+
+// cleanUploadedFilenameTitle chuyển tên tệp PDF gốc thành tiêu đề đọc được khi tệp là PDF ảnh scan chưa có lớp chữ
+func cleanUploadedFilenameTitle(filename string) string {
+	base := filepath.Base(strings.TrimSpace(filename))
+	ext := filepath.Ext(base)
+	if ext != "" {
+		base = strings.TrimSuffix(base, ext)
+	}
+	base = strings.NewReplacer("_", " ", "  ", " ").Replace(base)
+	return strings.TrimSpace(strings.Join(strings.Fields(base), " "))
+}
+
+// isLikelyPDFHeaderNoise lọc bỏ dòng tiêu đề tạp chí, bản quyền, URL, email hoặc số trang ở phần đầu PDF
+func isLikelyPDFHeaderNoise(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" {
+		return true
+	}
+	runes := []rune(trimmed)
+	if len(runes) < 10 {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	noisePrefixes := []string{
+		"available online", "sciencedirect", "contents lists", "journal homepage",
+		"arxiv:", "preprint", "accepted", "received", "published", "copyright",
+		"©", "doi:", "https://", "http://", "vol.", "volume ", "issue ", "pp.",
+		"proceedings of", "ieee ", "acm ", "springer", "elsevier", "wiley",
+		"author manuscript", "open access", "creative commons", "issn", "page ",
+	}
+	for _, prefix := range noisePrefixes {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	if strings.Contains(lower, "@") || strings.Contains(lower, "http://") || strings.Contains(lower, "https://") {
+		return true
+	}
+	letterCount := 0
+	for _, r := range runes {
+		if unicode.IsLetter(r) {
+			letterCount++
+		}
+	}
+	return letterCount < 6
+}
+
+// extractHeuristicPDFMetadata suy đoán nhanh tiêu đề, năm xuất bản và tóm tắt từ 1-2 trang đầu của tệp PDF văn bản
+func extractHeuristicPDFMetadata(pagesText string) (title string, year uint16, abstract string) {
+	if strings.TrimSpace(pagesText) == "" {
+		return "", 0, ""
+	}
+	lines := strings.Split(pagesText, "\n")
+	maxAllowedYear := uint16(time.Now().Year() + 1)
+
+	// 1. Tìm năm xuất bản hợp lệ sớm nhất xuất hiện ở phần đầu văn bản
+	headLimit := len(lines)
+	if headLimit > 45 {
+		headLimit = 45
+	}
+	for _, line := range lines[:headLimit] {
+		matches := reUploadedPDFYear.FindAllString(line, -1)
+		for _, m := range matches {
+			if parsed, err := strconv.ParseUint(m, 10, 16); err == nil {
+				y := uint16(parsed)
+				if y >= 1950 && y <= maxAllowedYear {
+					year = y
+					break
+				}
+			}
+		}
+		if year > 0 {
+			break
+		}
+	}
+
+	// 2. Bóc đoạn Abstract / Tóm tắt nếu trang đầu có đánh dấu mục
+	for i, line := range lines {
+		lower := strings.ToLower(strings.TrimSpace(line))
+		isMarker := lower == "abstract" || lower == "tóm tắt" ||
+			strings.HasPrefix(lower, "abstract:") || strings.HasPrefix(lower, "abstract.") ||
+			strings.HasPrefix(lower, "abstract—") || strings.HasPrefix(lower, "abstract-") ||
+			strings.HasPrefix(lower, "tóm tắt:") || strings.HasPrefix(lower, "tóm tắt.")
+		if !isMarker {
+			continue
+		}
+		var absBuf []string
+		if idx := strings.IndexAny(line, ":.-—"); idx >= 0 && idx < 12 {
+			tail := strings.TrimSpace(line[idx+1:])
+			if tail != "" {
+				absBuf = append(absBuf, tail)
+			}
+		}
+		for j := i + 1; j < len(lines) && j <= i+22; j++ {
+			nextLine := strings.TrimSpace(lines[j])
+			if nextLine == "" {
+				continue
+			}
+			nextLower := strings.ToLower(nextLine)
+			if strings.HasPrefix(nextLower, "keywords") || strings.HasPrefix(nextLower, "index terms") ||
+				strings.HasPrefix(nextLower, "từ khóa") || strings.HasPrefix(nextLower, "1. introduction") ||
+				strings.HasPrefix(nextLower, "1 introduction") || strings.HasPrefix(nextLower, "i. introduction") ||
+				strings.HasPrefix(nextLower, "1. giới thiệu") {
+				break
+			}
+			absBuf = append(absBuf, nextLine)
+			if len([]rune(strings.Join(absBuf, " "))) >= 1200 {
+				break
+			}
+		}
+		joinedAbs := strings.TrimSpace(strings.Join(absBuf, " "))
+		absRunes := []rune(joinedAbs)
+		if len(absRunes) > 1200 {
+			joinedAbs = strings.TrimSpace(string(absRunes[:1200])) + "..."
+		}
+		if len([]rune(joinedAbs)) >= 40 {
+			abstract = joinedAbs
+		}
+		break
+	}
+
+	// 3. Lấy tiêu đề từ 28 dòng đầu sạch nhất (dừng khi chạm Abstract/Introduction)
+	scanLimit := len(lines)
+	if scanLimit > 28 {
+		scanLimit = 28
+	}
+	var titleLines []string
+	for _, rawLine := range lines[:scanLimit] {
+		clean := strings.TrimSpace(rawLine)
+		lower := strings.ToLower(clean)
+		if lower == "abstract" || lower == "tóm tắt" ||
+			strings.HasPrefix(lower, "abstract:") || strings.HasPrefix(lower, "1. introduction") ||
+			strings.HasPrefix(lower, "i. introduction") {
+			break
+		}
+		if isLikelyPDFHeaderNoise(clean) {
+			if len(titleLines) > 0 {
+				break
+			}
+			continue
+		}
+		if len(titleLines) == 0 {
+			titleLines = append(titleLines, clean)
+			continue
+		}
+		// Ghép dòng tiêu đề bị ngắt làm 2 dòng nếu dòng tiếp theo không phải nhóm tác giả liệt kê dấu phẩy hoặc tên khoa/viện
+		cleanLower := strings.ToLower(clean)
+		isAffilLine := strings.HasPrefix(cleanLower, "department of") ||
+			strings.HasPrefix(cleanLower, "faculty of") ||
+			strings.HasPrefix(cleanLower, "school of") ||
+			strings.HasPrefix(cleanLower, "institute of")
+		candidateLen := len([]rune(strings.Join(titleLines, " ") + " " + clean))
+		commaCount := strings.Count(clean, ",")
+		if len(titleLines) < 2 && candidateLen <= 180 && commaCount <= 1 && !isAffilLine {
+			titleLines = append(titleLines, clean)
+		} else {
+			break
+		}
+	}
+	if len(titleLines) > 0 {
+		title = strings.TrimSpace(strings.Join(titleLines, " "))
+		titleRunes := []rune(title)
+		if len(titleRunes) > 220 {
+			title = strings.TrimSpace(string(titleRunes[:220]))
+		}
+	}
+	return title, year, abstract
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Tự động bóc tách metadata bài báo khi người dùng kéo-thả tệp PDF
+// - Cách hoạt động :
+//   1. Bóc văn bản tối đa 2 trang đầu qua ledongthuc/pdf và dò mã DOI.
+//   2. Nếu có DOI (người dùng nhập hoặc bóc được), tra cứu OpenAlex /works để lấy
+//      đầy đủ Title, Authors, Year, Venue, Abstract, Biblio (timeout tối đa 4s).
+//   3. Nếu chưa có hoặc offline, phân tích heuristic trang đầu (Title/Year/Abstract),
+//      cuối cùng lùi an toàn về tên tệp gốc nếu là PDF ảnh scan không có lớp chữ.
+// - Lưu ý          : Thông tin người dùng chủ động nhập tay luôn được ưu tiên giữ nguyên
+// --------------------------------------------------------------------------
+func (s *service) enrichPDFUploadMetadata(
+	ctx context.Context,
+	meta *rsd.UploadPDFMetadataInput,
+	pdfBytes []byte,
+) *rsd.EntitySearchResult {
+	if meta == nil {
+		return nil
+	}
+
+	firstPagesText, _ := airepo.ExtractPDFPageRangeText(pdfBytes, 2)
+
+	if strings.TrimSpace(meta.DOI) == "" && firstPagesText != "" {
+		if match := reUploadedPDFDOI.FindString(firstPagesText); match != "" {
+			cleaned := strings.TrimRight(match, ".,;)]}>\"'")
+			meta.DOI = normalizeKey(cleaned)
+		}
+	} else {
+		meta.DOI = normalizeKey(meta.DOI)
+	}
+
+	var resolvedOA *rsd.EntitySearchResult
+	needsBiblio := strings.TrimSpace(meta.Title) == "" ||
+		strings.TrimSpace(meta.Authors) == "" ||
+		strings.TrimSpace(meta.Venue) == "" ||
+		meta.PublicationYear == 0 ||
+		strings.TrimSpace(meta.Abstract) == ""
+
+	if meta.DOI != "" && needsBiblio && s.external != nil {
+		doiCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		work, err := s.external.FetchWorkByDOI(doiCtx, meta.DOI)
+		cancel()
+		if err == nil && work != nil {
+			mappedList := convertOpenAlexResults([]rsd.WorkItem{*work})
+			if len(mappedList) > 0 {
+				mapped := mappedList[0]
+				resolvedOA = &mapped
+				if strings.TrimSpace(meta.Title) == "" && mapped.Title != "" {
+					meta.Title = mapped.Title
+				}
+				if strings.TrimSpace(meta.Authors) == "" && mapped.Authors != "" && mapped.Authors != "[]" {
+					meta.Authors = mapped.Authors
+				}
+				if meta.PublicationYear == 0 && mapped.PublicationYear > 0 {
+					meta.PublicationYear = mapped.PublicationYear
+				}
+				if strings.TrimSpace(meta.Venue) == "" && mapped.Venue != "" {
+					meta.Venue = mapped.Venue
+				}
+				if strings.TrimSpace(meta.Abstract) == "" && mapped.Abstract != "" {
+					meta.Abstract = mapped.Abstract
+				}
+				if meta.DOI == "" && mapped.DOI != "" {
+					meta.DOI = mapped.DOI
+				}
+			}
+		}
+	}
+
+	if firstPagesText != "" && (strings.TrimSpace(meta.Title) == "" || meta.PublicationYear == 0 || strings.TrimSpace(meta.Abstract) == "") {
+		hTitle, hYear, hAbstract := extractHeuristicPDFMetadata(firstPagesText)
+		if strings.TrimSpace(meta.Title) == "" && len([]rune(hTitle)) >= 6 {
+			meta.Title = hTitle
+		}
+		if meta.PublicationYear == 0 && hYear > 0 {
+			meta.PublicationYear = hYear
+		}
+		if strings.TrimSpace(meta.Abstract) == "" && hAbstract != "" {
+			meta.Abstract = hAbstract
+		}
+	}
+
+	if len([]rune(strings.TrimSpace(meta.Title))) < 3 && strings.TrimSpace(meta.OriginalFilename) != "" {
+		meta.Title = cleanUploadedFilenameTitle(meta.OriginalFilename)
+	}
+
+	return resolvedOA
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Tải tệp PDF nội bộ trực tiếp từ máy người dùng và gắn vào dự án
+// - Cách hoạt động :
+//   1. Xác nhận dự án tồn tại, user là thành viên ACTIVE và dự án đang ACTIVE.
+//   2. Xác thực kích thước <= 15MB và magic bytes %PDF-, tự động bóc DOI/Title/
+//      Authors/Year/Venue/Abstract từ PDF (hoặc OpenAlex DOI), sau đó ghi tệp
+//      an toàn vào storage/pdfs/<sha256>.pdf qua configs.SaveUploadedPDFBytes.
+//   3. Tạo hoặc tái sử dụng research_document + gắn reference_document và đẩy
+//      vào hàng đợi bóc tách văn bản/OCR Gemini + lập chỉ mục Vector Qdrant.
+// - Lưu ý          : Giữ nguyên toàn bộ cấu trúc 20 bảng MySQL hiện tại
+// --------------------------------------------------------------------------
+func (s *service) UploadPDFReference(
+	ctx context.Context,
+	userID uint,
+	meta rsd.UploadPDFMetadataInput,
+	pdfBytes []byte,
+) (*rsd.ReferenceDocumentResponse, bool, error) {
+	if meta.ProjectID == 0 {
+		return nil, false, errors.New("thiếu mã dự án để lưu tài liệu PDF")
+	}
+
+	proj, err := s.projectRepo.FindByID(ctx, meta.ProjectID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, false, ErrProjectNotFound
+		}
+		return nil, false, err
+	}
+	isMember, err := s.projectRepo.CheckUserMembership(ctx, meta.ProjectID, userID)
+	if err != nil {
+		return nil, false, err
+	}
+	if !isMember {
+		return nil, false, ErrUnauthorizedProject
+	}
+	if !strings.EqualFold(strings.TrimSpace(proj.Status), projectmodel.StatusActive) {
+		return nil, false, ErrProjectNotActive
+	}
+
+	if int64(len(pdfBytes)) > configs.MaxPDFUploadBytes {
+		return nil, false, configs.ErrPDFTooLarge
+	}
+	if len(pdfBytes) < 5 || !bytes.HasPrefix(pdfBytes, []byte("%PDF-")) {
+		return nil, false, configs.ErrInvalidPDFFile
+	}
+
+	visScope, validVis := rsd.NormalizeVisibilityScope(meta.VisibilityScope, rsd.VisibilityProject)
+	if !validVis {
+		return nil, false, ErrInvalidVisibilityScope
+	}
+
+	// Lọc danh sách allowed_user_ids chỉ giữ các thành viên ACTIVE hợp lệ của dự án khi chọn RESTRICTED
+	var allowedIDs []uint
+	var allowedRawPtr *string
+	if visScope == rsd.VisibilityRestricted {
+		members, mErr := s.projectRepo.ListMembers(ctx, meta.ProjectID)
+		if mErr != nil {
+			return nil, false, mErr
+		}
+		activeSet := make(map[uint]bool, len(members))
+		for _, m := range members {
+			activeSet[m.UserID] = true
+		}
+		for _, uid := range rsd.DeduplicatePositiveUint(meta.AllowedUserIDs) {
+			if activeSet[uid] {
+				allowedIDs = append(allowedIDs, uid)
+			}
+		}
+		allowedRawPtr = rsd.EncodeAllowedUserIDs(allowedIDs)
+	}
+
+	resolvedOA := s.enrichPDFUploadMetadata(ctx, &meta, pdfBytes)
+
+	cleanTitle := strings.TrimSpace(meta.Title)
+	if len([]rune(cleanTitle)) < 3 {
+		return nil, false, errors.New("tiêu đề bài báo phải có ít nhất 3 ký tự")
+	}
+
+	_, fileURL, err := configs.SaveUploadedPDFBytes(pdfBytes)
+	if err != nil {
+		return nil, false, err
+	}
+
+	cleanDOI := normalizeKey(meta.DOI)
+	openAlexID := ""
+	if resolvedOA != nil {
+		openAlexID = strings.TrimSpace(resolvedOA.OpenAlexID)
+	}
+	authorsJSON := rsd.NormalizeAuthorsToJSON(strings.TrimSpace(meta.Authors))
+	if authorsJSON == "" {
+		authorsJSON = "[]"
+	}
+
+	// 1. Kiểm tra trùng lặp trong chính dự án hiện tại (theo tệp PDF / DOI / OpenAlex / tiêu đề)
+	doc, err := s.repo.FindExistingProjectReferenceDocument(ctx, meta.ProjectID, openAlexID, cleanDOI, fileURL, cleanTitle)
+	if err != nil {
+		return nil, false, err
+	}
+
+	// 2. Nếu chưa có trong dự án này và người dùng chọn PUBLIC, có thể tái sử dụng bản ghi PUBLIC toàn cục
+	if doc == nil && visScope == rsd.VisibilityPublic {
+		doc, err = s.repo.FindExistingDocument(ctx, openAlexID, cleanDOI, "", cleanTitle)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+
+	if doc == nil {
+		now := time.Now()
+		var addedByPtr *uint
+		if userID > 0 {
+			uid := userID
+			addedByPtr = &uid
+		}
+		docURL := ""
+		docType := "article"
+		volume, issue, firstPage, lastPage, publisher, issn, lang := "", "", "", "", "", "", ""
+		var citeCount uint64
+		if resolvedOA != nil {
+			docURL = resolvedOA.DocumentURL
+			if resolvedOA.DocumentType != "" {
+				docType = resolvedOA.DocumentType
+			}
+			volume = resolvedOA.Volume
+			issue = resolvedOA.Issue
+			firstPage = resolvedOA.FirstPage
+			lastPage = resolvedOA.LastPage
+			publisher = resolvedOA.Publisher
+			issn = resolvedOA.ISSN
+			lang = resolvedOA.Language
+			citeCount = resolvedOA.CitationCount
+		}
+		doc = &rsd.Entity{
+			AddedBy:             addedByPtr,
+			Source:              "upload",
+			VisibilityScope:     visScope,
+			AllowedUserIDsRaw:   allowedRawPtr,
+			AllowedUserIDs:      allowedIDs,
+			CanManageVisibility: true,
+			OpenAlexID:          openAlexID,
+			DOI:                 cleanDOI,
+			Title:               cleanTitle,
+			Authors:             authorsJSON,
+			Abstract:            strings.TrimSpace(meta.Abstract),
+			PublicationYear:     meta.PublicationYear,
+			Venue:               strings.TrimSpace(meta.Venue),
+			Volume:              volume,
+			Issue:               issue,
+			FirstPage:           firstPage,
+			LastPage:            lastPage,
+			Publisher:           publisher,
+			ISSN:                issn,
+			Language:            lang,
+			CitationCount:       citeCount,
+			IsOpenAccess:        true,
+			OAStatus:            "local",
+			DocumentType:        docType,
+			OpenAccessURL:       fileURL,
+			DocumentURL:         docURL,
+			FileURL:             fileURL,
+			ProcessingStatus:    rsd.ProcessingStatusPending,
+			CreatedAt:           now,
+			UpdatedAt:           now,
+		}
+		if err := s.repo.CreateDocument(ctx, doc); err != nil {
+			return nil, false, err
+		}
+	} else {
+		now := time.Now()
+		updates := map[string]interface{}{
+			"metadata_updated_at": &now,
+		}
+		if strings.TrimSpace(doc.FileURL) == "" {
+			updates["file_url"] = fileURL
+			updates["is_open_access"] = true
+			if strings.TrimSpace(doc.OAStatus) == "" {
+				updates["oa_status"] = "local"
+			}
+			doc.FileURL = fileURL
+			doc.IsOpenAccess = true
+		}
+		if strings.TrimSpace(doc.Abstract) == "" && strings.TrimSpace(meta.Abstract) != "" {
+			updates["abstract"] = strings.TrimSpace(meta.Abstract)
+			doc.Abstract = strings.TrimSpace(meta.Abstract)
+		}
+		if (strings.TrimSpace(doc.Authors) == "" || strings.TrimSpace(doc.Authors) == "[]") && authorsJSON != "[]" {
+			updates["authors"] = authorsJSON
+			doc.Authors = authorsJSON
+		}
+		if len(updates) > 1 {
+			_ = s.repo.UpdateDocumentMetadata(ctx, doc.ID, updates)
+		}
+		doc.CanManageVisibility = rsd.CanUserManageDocumentVisibility(*doc, userID, proj.OwnerID)
+		if doc.CanManageVisibility {
+			doc.AllowedUserIDs = rsd.ParseAllowedUserIDs(doc.AllowedUserIDsRaw)
+		}
+	}
+
+	ref, alreadyExists, err := s.repo.CheckReferenceExists(ctx, meta.ProjectID, doc.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	if alreadyExists && ref != nil {
+		if s.docIndexer != nil {
+			s.docIndexer.EnqueueDocumentIndex(doc.ID)
+		}
+		return &rsd.ReferenceDocumentResponse{
+			ReferenceID:        ref.ID,
+			ProjectID:          ref.ProjectID,
+			ResearchDocumentID: ref.ResearchDocumentID,
+			AddedAt:            ref.AddedAt,
+			Document:           *doc,
+		}, true, nil
+	}
+
+	newRef, err := s.repo.AddReference(ctx, meta.ProjectID, doc.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	if s.docIndexer != nil {
+		s.docIndexer.EnqueueDocumentIndex(doc.ID)
+	}
+	return &rsd.ReferenceDocumentResponse{
+		ReferenceID:        newRef.ID,
+		ProjectID:          newRef.ProjectID,
+		ResearchDocumentID: newRef.ResearchDocumentID,
+		AddedAt:            newRef.AddedAt,
+		Document:           *doc,
+	}, false, nil
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Cập nhật phân quyền hiển thị 3 cấp (PUBLIC / PROJECT / RESTRICTED)
+// - Cách hoạt động : Xác thực dự án ACTIVE, tài liệu là file upload thuộc dự án,
+//                    người gọi là Người tải lên (added_by) hoặc Chủ nhiệm chính;
+//                    kiểm tra danh sách allowed_user_ids thuộc thành viên ACTIVE dự án.
+// - Lưu ý          : Chặn thu hẹp từ PUBLIC nếu đã có dự án khác liên kết tài liệu
+// --------------------------------------------------------------------------
+func (s *service) UpdateDocumentVisibility(
+	ctx context.Context,
+	userID uint,
+	projectID uint,
+	docID uint,
+	req rsd.UpdateDocumentVisibilityRequest,
+) (*rsd.ReferenceDocumentResponse, error) {
+	if projectID == 0 || docID == 0 {
+		return nil, ErrDocumentNotFound
+	}
+	proj, err := s.projectRepo.FindByID(ctx, projectID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrProjectNotFound
+		}
+		return nil, err
+	}
+	isMember, err := s.projectRepo.CheckUserMembership(ctx, projectID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !isMember {
+		return nil, ErrUnauthorizedProject
+	}
+	if !strings.EqualFold(strings.TrimSpace(proj.Status), projectmodel.StatusActive) {
+		return nil, ErrProjectNotActive
+	}
+
+	ref, exists, err := s.repo.CheckReferenceExists(ctx, projectID, docID)
+	if err != nil {
+		return nil, err
+	}
+	if !exists || ref == nil {
+		return nil, ErrDocumentNotFound
+	}
+
+	doc, err := s.repo.FindDocumentByID(ctx, docID)
+	if err != nil {
+		return nil, err
+	}
+	if doc == nil {
+		return nil, ErrDocumentNotFound
+	}
+	if !strings.EqualFold(strings.TrimSpace(doc.Source), "upload") {
+		return nil, ErrVisibilityOnlyForUpload
+	}
+	if !rsd.CanUserManageDocumentVisibility(*doc, userID, proj.OwnerID) {
+		return nil, ErrCannotManageVisibility
+	}
+
+	nextScope, validVis := rsd.NormalizeVisibilityScope(req.VisibilityScope, "")
+	if !validVis {
+		return nil, ErrInvalidVisibilityScope
+	}
+	currentScope, _ := rsd.NormalizeVisibilityScope(doc.VisibilityScope, rsd.VisibilityProject)
+	if currentScope == rsd.VisibilityPublic && nextScope != rsd.VisibilityPublic {
+		otherCount, cErr := s.repo.CountOtherProjectReferences(ctx, doc.ID, projectID)
+		if cErr != nil {
+			return nil, cErr
+		}
+		if otherCount > 0 {
+			return nil, ErrSharedPublicDocLocked
+		}
+	}
+
+	var allowedIDs []uint
+	var allowedRawPtr *string
+	if nextScope == rsd.VisibilityRestricted {
+		members, mErr := s.projectRepo.ListMembers(ctx, projectID)
+		if mErr != nil {
+			return nil, mErr
+		}
+		activeSet := make(map[uint]bool, len(members))
+		for _, m := range members {
+			activeSet[m.UserID] = true
+		}
+		for _, uid := range rsd.DeduplicatePositiveUint(req.AllowedUserIDs) {
+			if activeSet[uid] {
+				allowedIDs = append(allowedIDs, uid)
+			}
+		}
+		allowedRawPtr = rsd.EncodeAllowedUserIDs(allowedIDs)
+	}
+
+	now := time.Now()
+	updates := map[string]interface{}{
+		"visibility_scope": nextScope,
+		"allowed_user_ids": allowedRawPtr,
+		"updated_at":       now,
+	}
+	if err := s.repo.UpdateDocumentMetadata(ctx, doc.ID, updates); err != nil {
+		return nil, err
+	}
+
+	doc.VisibilityScope = nextScope
+	doc.AllowedUserIDsRaw = allowedRawPtr
+	doc.AllowedUserIDs = allowedIDs
+	doc.CanManageVisibility = true
+	doc.FileURL = rsd.SanitizePDFURL(doc.FileURL)
+	if vis, ok := rsd.NormalizeVisibilityScope(doc.VisibilityScope, rsd.VisibilityPublic); ok {
+		doc.VisibilityScope = vis
+	} else {
+		doc.VisibilityScope = rsd.VisibilityPublic
+	}
+	doc.CanManageVisibility = rsd.CanUserManageDocumentVisibility(*doc, userID, proj.OwnerID)
+	if !doc.CanManageVisibility {
+		doc.AllowedUserIDs = nil
+	}
+
+	return &rsd.ReferenceDocumentResponse{
+		ReferenceID:        ref.ID,
+		ProjectID:          ref.ProjectID,
+		ResearchDocumentID: ref.ResearchDocumentID,
+		AddedAt:            ref.AddedAt,
+		Document:           *doc,
+	}, nil
+}
+
+// ResolveAuthorizedLocalPDF xác thực định dạng tên tệp, kiểm tra quyền thành viên dự án và trả về đường dẫn đĩa an toàn
+func (s *service) ResolveAuthorizedLocalPDF(ctx context.Context, userID uint, filename string) (string, error) {
+	localPath, ok := configs.ResolveLocalPDFPath(filename)
+	if !ok {
+		return "", ErrDocumentNotFound
+	}
+	fileURL := configs.LocalPDFRoutePrefix + strings.TrimPrefix(strings.TrimSpace(filename), configs.LocalPDFRoutePrefix)
+	allowed, err := s.repo.CanUserAccessLocalPDF(ctx, userID, fileURL)
+	if err != nil {
+		return "", err
+	}
+	if !allowed {
+		return "", ErrUnauthorizedPDFFile
+	}
+	return localPath, nil
 }
 

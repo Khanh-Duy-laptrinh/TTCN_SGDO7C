@@ -7,6 +7,8 @@ import { AddPaperToProjectModal } from "../modals/AddPaperToProjectModal";
 import { CitationModal } from "../modals/CitationModal";
 import { UserProfileModal } from "../modals/UserProfileModal";
 import { ForceChangePasswordModal } from "../modals/ForceChangePasswordModal";
+import { ProjectReferenceMindmapModal } from "../modals/ProjectReferenceMindmapModal";
+import { PaperSummaryPdfModal } from "../modals/PaperSummaryPdfModal";
 import { Toast } from "../common/Toast";
 import "./AppLayout.css";
 
@@ -44,6 +46,8 @@ const AppLayout = () => {
       <CitationModal />
       <UserProfileModal />
       <ForceChangePasswordModal />
+      <ProjectReferenceMindmapModal />
+      <PaperSummaryPdfModal />
 
       {/* 6. Global Notifications Toast */}
       <Toast />

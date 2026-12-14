@@ -3,9 +3,11 @@ package ai
 import (
 	"encoding/json"
 	"fmt"
+	aimodel "openresearch-backend/models/ai"
 	papermodel "openresearch-backend/models/paper"
 	rsd "openresearch-backend/models/rsdocument"
 	airepo "openresearch-backend/repo/ai"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -233,31 +235,76 @@ func formatMarkedText(text string, marks []parsedTipTapMark) string {
 	return out
 }
 
-// extractTipTapPlainForReview bóc tách Heading, đoạn văn, công thức, hình ảnh, bảng và trích dẫn [CITE TL#id] để AI đánh giá chuẩn khoa học
-func extractTipTapPlainForReview(rawJSON string) (layout string, style string, abstract string, keywords string, wordCount int, headings []string, bodyText string) {
-	layout = "single-column"
-	style = "IEEE"
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Kết quả bóc tách toàn diện bản thảo phục vụ AI Đánh giá & Gợi ý sửa
+// - Cách hoạt động : Trích xuất metadata (tác giả, đơn vị, abstract, keywords),
+//                    cấu trúc đề mục, tối đa 3 URL biểu đồ công khai và thân bài
+//                    cắt thông minh Head + Tail (tối đa 22.000 runes)
+// - Lưu ý          : Giữ trọn vẹn phần Thảo luận & Kết luận cuối bài thay vì cắt cụt
+// --------------------------------------------------------------------------
+type ManuscriptReviewExtracted struct {
+	Layout           string
+	Style            string
+	AuthorsText      string
+	AffiliationsText string
+	Abstract         string
+	Keywords         string
+	WordCount        int
+	Headings         []string
+	FigureURLs       []string
+	BodyText         string
+}
+
+const (
+	maxReviewBodyRunes  = 22000
+	reviewBodyHeadRunes = 14500
+	reviewBodyTailRunes = 7500
+)
+
+func truncateReviewBodyHeadTail(text string) string {
+	runes := []rune(text)
+	if len(runes) <= maxReviewBodyRunes {
+		return text
+	}
+	head := strings.TrimSpace(string(runes[:reviewBodyHeadRunes]))
+	tail := strings.TrimSpace(string(runes[len(runes)-reviewBodyTailRunes:]))
+	return head + "\n\n[... Đã lược bớt phần thân giữa để giữ trọn vẹn mục Thảo luận & Kết luận cuối bài ...]\n\n" + tail
+}
+
+// extractTipTapPlainForReview bóc tách Heading, tác giả/đơn vị, đoạn văn, công thức, hình ảnh, bảng và trích dẫn [CITE TL#id] để AI đánh giá chuẩn khoa học
+func extractTipTapPlainForReview(rawJSON string) ManuscriptReviewExtracted {
+	res := ManuscriptReviewExtracted{
+		Layout: "single-column",
+		Style:  "IEEE",
+	}
 	var parsed parsedPaperContent
 	if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil {
-		return layout, style, "", "", 0, nil, ""
+		return res
 	}
 	if parsed.Layout == "two-column" {
-		layout = "two-column"
+		res.Layout = "two-column"
 	}
 	if strings.EqualFold(parsed.CitationStyle, "APA") {
-		style = "APA"
+		res.Style = "APA"
 	}
-	wordCount = parsed.WordCount
+	res.WordCount = parsed.WordCount
 	if parsed.Metadata != nil {
+		if v, ok := parsed.Metadata["authors_text"].(string); ok {
+			res.AuthorsText = strings.TrimSpace(v)
+		}
+		if v, ok := parsed.Metadata["affiliations_text"].(string); ok {
+			res.AffiliationsText = strings.TrimSpace(v)
+		}
 		if v, ok := parsed.Metadata["abstract"].(string); ok {
-			abstract = strings.TrimSpace(v)
+			res.Abstract = strings.TrimSpace(v)
 		}
 		if v, ok := parsed.Metadata["keywords"].(string); ok {
-			keywords = strings.TrimSpace(v)
+			res.Keywords = strings.TrimSpace(v)
 		}
 	}
 
 	var sb strings.Builder
+	seenImg := make(map[string]bool)
 	var walk func(n parsedTipTapNode)
 	walk = func(n parsedTipTapNode) {
 		switch n.Type {
@@ -273,6 +320,14 @@ func extractTipTapPlainForReview(rawJSON string) (layout string, style string, a
 			sb.WriteString(formatFormulaMarker(n.Attrs))
 			return
 		case "image":
+			if n.Attrs != nil && len(res.FigureURLs) < 3 {
+				if rawSrc, ok := n.Attrs["src"].(string); ok {
+					if safeSrc := rsd.SanitizeWebURL(rawSrc); safeSrc != "" && !seenImg[safeSrc] {
+						seenImg[safeSrc] = true
+						res.FigureURLs = append(res.FigureURLs, safeSrc)
+					}
+				}
+			}
 			sb.WriteString("\n" + formatImageMarker(n.Attrs) + "\n")
 			return
 		case "tableRow":
@@ -299,7 +354,7 @@ func extractTipTapPlainForReview(rawJSON string) (layout string, style string, a
 			}
 			cleanH := strings.TrimSpace(hText.String())
 			if cleanH != "" {
-				headings = append(headings, fmt.Sprintf("H%d: %s", level, cleanH))
+				res.Headings = append(res.Headings, fmt.Sprintf("H%d: %s", level, cleanH))
 			}
 			sb.WriteString("\n\n" + strings.Repeat("#", level) + " ")
 		case "paragraph", "bulletList", "orderedList", "listItem", "blockquote", "table":
@@ -311,12 +366,8 @@ func extractTipTapPlainForReview(rawJSON string) (layout string, style string, a
 	}
 	walk(parsed.Doc)
 
-	text := strings.TrimSpace(sb.String())
-	runes := []rune(text)
-	if len(runes) > 14000 {
-		text = string(runes[:14000]) + "\n...(lược bớt phần cuối vì độ dài)..."
-	}
-	return layout, style, abstract, keywords, wordCount, headings, text
+	res.BodyText = truncateReviewBodyHeadTail(strings.TrimSpace(sb.String()))
+	return res
 }
 
 func collectNodeString(n parsedTipTapNode, sb *strings.Builder) {
@@ -371,4 +422,66 @@ func buildExpectedTemplateSections(tpl *papermodel.Template) string {
 		parsed.CitationStyle,
 		strings.Join(titles, " | "),
 	)
+}
+
+var reOpenResearchEditsFence = regexp.MustCompile("(?s)```(?:openresearch-edits|json-edits)\\s*\\r?\\n(.*?)```")
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Tách phần giải thích Markdown cho khung chat và mảng đề xuất sửa bài JSON
+// - Cách hoạt động :
+//   1. Tìm khối fenced code ```openresearch-edits ... ``` ở cuối câu trả lời Gemini.
+//   2. Giải mã thành danh sách ManuscriptEditSuggestion, lọc bỏ mục rỗng hoặc không
+//      khác bản gốc, giới hạn tối đa 8 đề xuất mỗi lượt để không làm rối trang giấy.
+//   3. Gỡ bỏ khối JSON thô khỏi nội dung chat hiển thị để người dùng chỉ thấy
+//      lời giải thích tự nhiên trong khung chat còn phần diff bôi vàng hiện trên Editor.
+// - Lưu ý          : Nếu LLM không sinh khối edits hợp lệ, vẫn giữ nguyên chat Markdown
+// --------------------------------------------------------------------------
+func extractManuscriptSuggestions(rawReply string) (string, []aimodel.ManuscriptEditSuggestion) {
+	normalized := strings.ReplaceAll(rawReply, "\r\n", "\n")
+	loc := reOpenResearchEditsFence.FindStringSubmatchIndex(normalized)
+	if len(loc) < 4 {
+		return strings.TrimSpace(rawReply), nil
+	}
+
+	jsonBody := strings.TrimSpace(normalized[loc[2]:loc[3]])
+	cleanReply := strings.TrimSpace(normalized[:loc[0]] + normalized[loc[1]:])
+
+	var rawItems []struct {
+		OriginalText  string `json:"original_text"`
+		SuggestedText string `json:"suggested_text"`
+		Reason        string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(jsonBody), &rawItems); err != nil {
+		// Nếu JSON bị lệch cú pháp vẫn giữ nguyên văn bản chat cho người dùng đọc
+		return strings.TrimSpace(rawReply), nil
+	}
+
+	suggestions := make([]aimodel.ManuscriptEditSuggestion, 0, len(rawItems))
+	seenOrig := make(map[string]bool)
+	for _, item := range rawItems {
+		orig := strings.TrimSpace(item.OriginalText)
+		sugg := strings.TrimSpace(item.SuggestedText)
+		reason := strings.TrimSpace(item.Reason)
+		if orig == "" || sugg == "" || orig == sugg {
+			continue
+		}
+		if seenOrig[orig] {
+			continue
+		}
+		seenOrig[orig] = true
+		suggestions = append(suggestions, aimodel.ManuscriptEditSuggestion{
+			ID:            fmt.Sprintf("sug-%d", len(suggestions)+1),
+			OriginalText:  orig,
+			SuggestedText: sugg,
+			Reason:        reason,
+		})
+		if len(suggestions) >= 8 {
+			break
+		}
+	}
+
+	if cleanReply == "" && len(suggestions) > 0 {
+		cleanReply = fmt.Sprintf("Tôi đã đề xuất **%d đoạn chỉnh sửa** trực tiếp trên bản thảo (vùng bôi vàng). Bạn có thể bấm **✓** để áp dụng hoặc **✕** để giữ nguyên văn bản gốc.", len(suggestions))
+	}
+	return cleanReply, suggestions
 }

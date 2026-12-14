@@ -22,6 +22,15 @@ var (
 )
 
 type Repository interface {
+	ListIntegrityCandidates(ctx context.Context, projectID, paperID, viewerUserID uint, scope string) ([]IntegrityCandidate, error)
+	GetIntegrityCorpusFingerprint(ctx context.Context, projectID, paperID, viewerUserID uint, scope string) (string, error)
+	ListIntegrityChecks(ctx context.Context, paperID, versionID uint) ([]papermodel.IntegrityCheck, error)
+	MarkStaleProcessingFailed(ctx context.Context, paperID, versionID uint, staleAfter time.Duration) error
+	FindLatestReusableIntegrityCheck(ctx context.Context, versionID uint, provider, scope, contentHash, corpusHash string) (*papermodel.IntegrityCheck, error)
+	CreateIntegrityCheck(ctx context.Context, row *papermodel.IntegrityCheck) error
+	MarkIntegrityProcessing(ctx context.Context, id uint) (bool, error)
+	FinishIntegrityCheck(ctx context.Context, id uint, status string, score float64, wordCount, candidatesCount uint, resultJSON, errorText string) error
+	GetIntegrityCheck(ctx context.Context, id, paperID uint) (*papermodel.IntegrityCheck, error)
 	SeedDefaultsIfEmpty(ctx context.Context) error
 	FindAllTemplates(ctx context.Context) ([]papermodel.TemplateResponse, error)
 	FindTemplateByID(ctx context.Context, id uint) (*papermodel.Template, error)

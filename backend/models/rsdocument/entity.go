@@ -17,6 +17,20 @@ const (
 )
 
 // --------------------------------------------------------------------------
+// [CƠ CHẾ]: Hằng số 3 cấp phân quyền hiển thị tài liệu tải lên (visibility_scope)
+// - Cách hoạt động :
+//   - PUBLIC     : Công khai trong Kho Học liệu Hệ thống cho toàn trường
+//   - PROJECT    : Mọi thành viên ACTIVE trong dự án liên kết (mặc định khi tải PDF)
+//   - RESTRICTED : Chỉ Người tải lên, Chủ nhiệm chính và danh sách được chỉ định
+// - Lưu ý          : Khớp CHECK constraint chk_rsdoc_visibility_scope trong MySQL
+// --------------------------------------------------------------------------
+const (
+	VisibilityPublic     = "PUBLIC"
+	VisibilityProject    = "PROJECT"
+	VisibilityRestricted = "RESTRICTED"
+)
+
+// --------------------------------------------------------------------------
 // [CƠ CHẾ]: Thực thể ánh xạ bảng research_document trong MySQL
 // - Cách hoạt động : Lưu metadata, liên kết template và trạng thái Open Access
 // - Lưu ý          : TemplateID và AddedBy dùng *uint vì DB cho phép NULL
@@ -56,6 +70,11 @@ type Entity struct {
 
 	ProcessingStatus  ProcessingStatus `json:"processing_status" gorm:"column:processing_status;size:30;default:PENDING"` // trạng thái xử lý: PENDING, PROCESSING, COMPLETED, FAILED
 	ProcessingError   string           `json:"processing_error" gorm:"column:processing_error;type:text"`                // Lỗi khi xử lý
+	VisibilityScope   string           `json:"visibility_scope" gorm:"column:visibility_scope;size:20;default:PUBLIC"`   // PUBLIC | PROJECT | RESTRICTED
+	AllowedUserIDsRaw *string          `json:"-" gorm:"column:allowed_user_ids;type:json"`                               // Danh sách user_id được phép xem khi RESTRICTED
+	AllowedUserIDs    []uint           `json:"allowed_user_ids,omitempty" gorm:"-"`
+	CanManageVisibility bool           `json:"can_manage_visibility" gorm:"-"`
+	RestrictedMask    bool             `json:"restricted_mask,omitempty" gorm:"-"`
 	CreatedAt         time.Time        `json:"created_at" gorm:"column:created_at"`
 	UpdatedAt         time.Time        `json:"updated_at" gorm:"column:updated_at"`
 	MetadataUpdatedAt *time.Time       `json:"metadata_updated_at" gorm:"column:metadata_updated_at"`

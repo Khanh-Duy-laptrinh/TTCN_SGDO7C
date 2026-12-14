@@ -2,6 +2,8 @@ package paper
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +34,9 @@ func (e *ServiceError) Error() string {
 }
 
 type Service interface {
+	StartIntegrityCheck(ctx context.Context, userID, projectID, paperID uint, req papermodel.StartIntegrityCheckRequest) (*papermodel.IntegrityCheckResponse, bool, *ServiceError)
+	ListIntegrityChecks(ctx context.Context, userID, projectID, paperID, versionID uint) ([]papermodel.IntegrityCheckResponse, *ServiceError)
+	GetIntegrityCheck(ctx context.Context, userID, projectID, paperID, checkID uint) (*papermodel.IntegrityCheckResponse, *ServiceError)
 	ListTemplates(ctx context.Context) ([]papermodel.TemplateResponse, *ServiceError)
 	ListPapers(ctx context.Context, userID uint, projectID uint, includeArchived bool) ([]papermodel.PaperSummaryResponse, *ServiceError)
 	CreatePaper(ctx context.Context, userID uint, projectID uint, req papermodel.CreatePaperRequest) (*papermodel.PaperDetailResponse, *ServiceError)
@@ -43,6 +48,7 @@ type Service interface {
 	GetVersionDetail(ctx context.Context, userID uint, projectID uint, paperID uint, versionID uint) (*papermodel.VersionDetailResponse, *ServiceError)
 	GetPaperHistory(ctx context.Context, userID uint, projectID uint, paperID uint) ([]papermodel.VersionEditHistoryResponse, *ServiceError)
 	ExportPaperLaTeX(ctx context.Context, userID uint, projectID uint, paperID uint, versionID uint, layoutOverride string, citationStyleOverride string) (*papermodel.LaTeXExportResult, *ServiceError)
+	TouchPaperPresence(ctx context.Context, userID uint, projectID uint, paperID uint, versionID uint, action string) ([]papermodel.PaperPresencePeer, *ServiceError)
 }
 
 type service struct {
@@ -273,6 +279,10 @@ func parseAndNormalizeContentJSON(raw json.RawMessage) (string, []papermodel.Ver
 	if parsed.Doc.Type == "" {
 		parsed.Doc.Type = "doc"
 	}
+	// Bảo vệ tuyệt đối: tháo bỏ node đề xuất AI tạm thời nếu vô tình còn sót trong JSON gửi lên server
+	parsed.Doc = unwrapTemporarySuggestionNodes(parsed.Doc)
+	// Bảo vệ XSS: chỉ giữ lại các URL link/image dùng http:// hoặc https:// hợp lệ
+	parsed.Doc = sanitizeDocNodeLinks(parsed.Doc)
 
 	currentLocation := "Đầu bản thảo"
 	wordCount := 0
@@ -338,6 +348,109 @@ func parseAndNormalizeContentJSON(raw json.RawMessage) (string, []papermodel.Ver
 		return "", nil, 0, err
 	}
 	return string(outBytes), citations, wordCount, nil
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Tẩy sạch node aiSuggestion tạm thời (chưa bấm ✓/✕) trước khi ghi MySQL
+// - Cách hoạt động : Giải mã attrs.originalNodesJSON để khôi phục nguyên văn đoạn gốc
+//                    (hoặc rơi về text gốc) nhằm bảo đảm version.content luôn sạch chuẩn
+// - Lưu ý          : Chống rò rỉ khung bôi vàng sang AI Review, xuất PDF và xuất LaTeX
+// --------------------------------------------------------------------------
+func unwrapTemporarySuggestionNodes(root tipTapDocNode) tipTapDocNode {
+	var clean func(n tipTapDocNode) tipTapDocNode
+	clean = func(n tipTapDocNode) tipTapDocNode {
+		if len(n.Content) == 0 {
+			return n
+		}
+		out := make([]tipTapDocNode, 0, len(n.Content))
+		for _, child := range n.Content {
+			if child.Type == "aiSuggestion" {
+				out = append(out, restoreOriginalNodesFromSuggestionAttr(child)...)
+				continue
+			}
+			// Nếu paragraph chỉ bọc 1 aiSuggestion cấp block -> khôi phục toàn bộ block gốc
+			if child.Type == "paragraph" && len(child.Content) == 1 && child.Content[0].Type == "aiSuggestion" {
+				sug := child.Content[0]
+				if fullBlocks, ok := sug.Attrs["replacedFullBlocks"].(bool); ok && fullBlocks {
+					restored := restoreOriginalNodesFromSuggestionAttr(sug)
+					if len(restored) > 0 && restored[0].Type == "paragraph" {
+						out = append(out, restored...)
+						continue
+					}
+				}
+			}
+			out = append(out, clean(child))
+		}
+		n.Content = out
+		return n
+	}
+	return clean(root)
+}
+
+func restoreOriginalNodesFromSuggestionAttr(sug tipTapDocNode) []tipTapDocNode {
+	if sug.Attrs != nil {
+		if rawOrig, ok := sug.Attrs["originalNodesJSON"].(string); ok && strings.TrimSpace(rawOrig) != "" {
+			var restored []tipTapDocNode
+			if err := json.Unmarshal([]byte(rawOrig), &restored); err == nil && len(restored) > 0 {
+				return restored
+			}
+		}
+		if origText, ok := sug.Attrs["originalText"].(string); ok && strings.TrimSpace(origText) != "" {
+			return []tipTapDocNode{{Type: "text", Text: origText}}
+		}
+	}
+	return nil
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Làm sạch liên kết & nguồn ảnh trong cây TipTap JSON (chống XSS)
+// - Cách hoạt động : Duyệt toàn bộ node; gỡ bỏ mark "link" có href không phải
+//                    http(s) và xóa image src nguy hiểm (javascript:, data:, vbscript:).
+// - Lưu ý          : Giữ nguyên toàn bộ marks/attrs định dạng khác (Rule 10).
+// --------------------------------------------------------------------------
+func sanitizeDocNodeLinks(root tipTapDocNode) tipTapDocNode {
+	var cleanNode func(n tipTapDocNode) tipTapDocNode
+	cleanNode = func(n tipTapDocNode) tipTapDocNode {
+		if len(n.Marks) > 0 {
+			safeMarks := make([]tipTapMark, 0, len(n.Marks))
+			for _, m := range n.Marks {
+				if m.Type == "link" {
+					href := ""
+					if m.Attrs != nil {
+						if rawHref, ok := m.Attrs["href"].(string); ok {
+							href = rsd.SanitizeWebURL(rawHref)
+						}
+					}
+					if href == "" {
+						continue
+					}
+					m.Attrs["href"] = href
+				}
+				safeMarks = append(safeMarks, m)
+			}
+			n.Marks = safeMarks
+		}
+
+		if n.Type == "image" && n.Attrs != nil {
+			if rawSrc, ok := n.Attrs["src"].(string); ok {
+				if safeSrc := rsd.SanitizeWebURL(rawSrc); safeSrc != "" {
+					n.Attrs["src"] = safeSrc
+				} else {
+					delete(n.Attrs, "src")
+				}
+			}
+		}
+
+		if len(n.Content) > 0 {
+			nextContent := make([]tipTapDocNode, 0, len(n.Content))
+			for _, child := range n.Content {
+				nextContent = append(nextContent, cleanNode(child))
+			}
+			n.Content = nextContent
+		}
+		return n
+	}
+	return cleanNode(root)
 }
 
 func (s *service) ListTemplates(ctx context.Context) ([]papermodel.TemplateResponse, *ServiceError) {
@@ -486,7 +599,7 @@ func (s *service) GetPaperDetail(ctx context.Context, userID uint, projectID uin
 	if err != nil {
 		history = []papermodel.VersionEditHistoryResponse{}
 	}
-	refs, err := s.rsdRepo.GetProjectReferences(ctx, projectID)
+	refs, err := s.rsdRepo.GetProjectReferencesForUser(ctx, projectID, userID, proj.OwnerID)
 	if err != nil {
 		refs = []rsd.ReferenceDocumentResponse{}
 	} else {
@@ -497,6 +610,42 @@ func (s *service) GetPaperDetail(ctx context.Context, userID uint, projectID uin
 				cleanPDF = ""
 			}
 			refs[i].Document.FileURL = cleanPDF
+		}
+	}
+
+	// Bảo toàn chuỗi trích dẫn tối thiểu cho các CitationNode đã chèn từ trước trong bản thảo chung
+	// dù tài liệu gốc đang ở trạng thái RESTRICTED đối với người xem hiện tại
+	if len(citations) > 0 {
+		visibleMap := make(map[uint]bool, len(refs))
+		for _, r := range refs {
+			visibleMap[r.ResearchDocumentID] = true
+		}
+		needMask := false
+		citedSet := make(map[uint]bool, len(citations))
+		for _, c := range citations {
+			citedSet[c.ResearchDocumentID] = true
+			if !visibleMap[c.ResearchDocumentID] {
+				needMask = true
+			}
+		}
+		if needMask {
+			if allRefs, allErr := s.rsdRepo.GetProjectReferences(ctx, projectID); allErr == nil {
+				for _, r := range allRefs {
+					if citedSet[r.ResearchDocumentID] && !visibleMap[r.ResearchDocumentID] {
+						masked := r
+						masked.Document.Abstract = ""
+						masked.Document.FullText = ""
+						masked.Document.FileURL = ""
+						masked.Document.OpenAccessURL = ""
+						masked.Document.ProcessingError = ""
+						masked.Document.AllowedUserIDs = nil
+						masked.Document.CanManageVisibility = false
+						masked.Document.RestrictedMask = true
+						refs = append(refs, masked)
+						visibleMap[r.ResearchDocumentID] = true
+					}
+				}
+			}
 		}
 	}
 	members, err := s.projectRepo.ListMembers(ctx, projectID)
@@ -555,6 +704,7 @@ func (s *service) GetPaperDetail(ctx context.Context, userID uint, projectID uin
 			CreatedBy:     activeVer.CreatedBy,
 			CreatedByName: activeVer.CreatedByName,
 			Content:       rawContent,
+			RevisionToken: computeVersionRevisionToken(activeVer.ID, activeVer.Content),
 			CreatedAt:     activeVer.CreatedAt.Format("2006-01-02 15:04"),
 		},
 		Versions:          versions,
@@ -670,6 +820,23 @@ func (s *service) SaveVersionContent(ctx context.Context, userID uint, projectID
 		return nil, &ServiceError{StatusCode: http.StatusBadRequest, Message: "Bản thảo hiện đang ở trạng thái Đã ẩn, vui lòng khôi phục trước khi chỉnh sửa"}
 	}
 
+	// Bảo vệ đồng thời (Optimistic Locking): từ chối ghi đè âm thầm nếu phiên bản vừa được người khác cập nhật
+	if baseRev := strings.TrimSpace(req.BaseRevision); baseRev != "" {
+		existingVer, findErr := s.paperRepo.FindVersionByID(ctx, paperID, versionID)
+		if findErr != nil {
+			if errors.Is(findErr, paperrepo.ErrVersionNotFound) {
+				return nil, &ServiceError{StatusCode: http.StatusNotFound, Message: findErr.Error()}
+			}
+			return nil, &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể kiểm tra trạng thái phiên bản hiện tại", Err: findErr}
+		}
+		if existingVer != nil && baseRev != computeVersionRevisionToken(existingVer.ID, existingVer.Content) {
+			return nil, &ServiceError{
+				StatusCode: http.StatusConflict,
+				Message:    "Phiên bản này vừa được thành viên khác cập nhật. Vui lòng chọn Lưu tách thành mốc phiên bản mới hoặc Tải lại nội dung mới nhất.",
+			}
+		}
+	}
+
 	normalizedJSON, citations, _, err := parseAndNormalizeContentJSON(req.Content)
 	if err != nil {
 		return nil, &ServiceError{StatusCode: http.StatusBadRequest, Message: err.Error()}
@@ -780,8 +947,19 @@ func (s *service) GetVersionDetail(ctx context.Context, userID uint, projectID u
 		CreatedBy:     v.CreatedBy,
 		CreatedByName: v.CreatedByName,
 		Content:       raw,
+		RevisionToken: computeVersionRevisionToken(v.ID, v.Content),
 		CreatedAt:     v.CreatedAt.Format("2006-01-02 15:04"),
 	}, nil
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Tính dấu vân tay phiên bản (Revision Token) chống ghi đè đồng thời
+// - Cách hoạt động : Băm SHA-256 chuỗi "<versionID>:<content>" lấy 16 ký tự hex đầu
+// - Lưu ý          : Khớp hoàn toàn mà không cần thêm cột mới trong MySQL
+// --------------------------------------------------------------------------
+func computeVersionRevisionToken(versionID uint, content string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s", versionID, strings.TrimSpace(content))))
+	return hex.EncodeToString(sum[:8])
 }
 
 func (s *service) GetPaperHistory(ctx context.Context, userID uint, projectID uint, paperID uint) ([]papermodel.VersionEditHistoryResponse, *ServiceError) {

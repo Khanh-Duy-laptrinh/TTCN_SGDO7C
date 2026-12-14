@@ -14,23 +14,27 @@ export const CitationRuntimeContext = createContext({
   orderedDocIds: [],
   refDocMap: new Map(),
   onSelectCitation: () => {},
+  onAcceptAiSuggestion: () => {},
+  onRejectAiSuggestion: () => {},
 });
 
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Duyệt cây JSON ProseMirror/TipTap để rút ra Mục lục & Thứ tự trích dẫn
 // - Cách hoạt động : Duyệt tuần tự toàn bộ node từ trên xuống dưới (DFS theo thứ tự đọc),
-//                    gom tất cả heading làm Mục lục và danh sách docId trích dẫn duy nhất
+//                    gom tất cả heading làm Mục lục, danh sách docId trích dẫn duy nhất
+//                    và đếm số khối aiSuggestion đang chờ người dùng duyệt (✓ / ✕)
 // - Lưu ý          : Thứ tự này khớp 100% với hàm parseAndNormalizeContentJSON ở Go Backend
 // --------------------------------------------------------------------------
 export const extractTipTapStructure = (editor) => {
   if (!editor || !editor.state || !editor.state.doc) {
-    return { headings: [], orderedDocIds: [], totalOccurrences: 0 };
+    return { headings: [], orderedDocIds: [], totalOccurrences: 0, pendingAiCount: 0 };
   }
 
   const headings = [];
   const orderedDocIds = [];
   const seenDocIds = new Set();
   let totalOccurrences = 0;
+  let pendingAiCount = 0;
 
   editor.state.doc.descendants((node, pos) => {
     if (node.type?.name === "heading") {
@@ -56,9 +60,11 @@ export const extractTipTapStructure = (editor) => {
           orderedDocIds.push(docId);
         }
       }
+    } else if (node.type?.name === "aiSuggestion") {
+      pendingAiCount += 1;
     }
     return true;
   });
 
-  return { headings, orderedDocIds, totalOccurrences };
+  return { headings, orderedDocIds, totalOccurrences, pendingAiCount };
 };

@@ -3,9 +3,11 @@ package project
 import (
 	"context"
 	"errors"
+	"log"
 	"strings"
 	"time"
 
+	"openresearch-backend/configs"
 	categorymodel "openresearch-backend/models/category"
 	projectmodel "openresearch-backend/models/project"
 	usermodel "openresearch-backend/models/user"
@@ -479,6 +481,25 @@ func (s *service) AddProjectMember(ctx context.Context, currentUserID uint, proj
 		return nil, err
 	}
 	detail.IsCurrent = detail.UserID == currentUserID
+
+	// Gửi Email lời mời tham gia dự án ở nền (best-effort, không chặn luồng API)
+	if toEmail := strings.TrimSpace(targetUser.Email); toEmail != "" && configs.LoadMailerConfig().IsConfigured() {
+		inviterName := "Chủ nhiệm đề tài"
+		if inviter, uErr := s.userRepo.FindByID(ctx, currentUserID); uErr == nil && inviter != nil && strings.TrimSpace(inviter.User_name) != "" {
+			inviterName = strings.TrimSpace(inviter.User_name)
+		}
+		inviteeName := strings.TrimSpace(targetUser.User_name)
+		projectCode := proj.Code
+		projectName := proj.Name
+		go func() {
+			sendCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			if mailErr := configs.SendProjectInvitationEmail(sendCtx, toEmail, inviteeName, inviterName, projectCode, projectName); mailErr != nil {
+				log.Printf("[Mail] Không thể gửi email lời mời dự án %s tới %s: %v", projectCode, toEmail, mailErr)
+			}
+		}()
+	}
+
 	return detail, nil
 }
 

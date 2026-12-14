@@ -126,6 +126,7 @@ const PaperSearchPage = () => {
     setAiScope,
     setAiSuggestions,
     sendAiMessage,
+    openPaperSummaryPdfModal,
     showToast,
   } = useApp();
 
@@ -1282,6 +1283,28 @@ const PaperSearchPage = () => {
                           </span>
                           Trích dẫn: {paper.citationCount.toLocaleString("vi-VN")}
                         </span>
+                        {paper.visibilityScope === "RESTRICTED" && (
+                          <span
+                            className="paper-pill paper-pill-vis-restricted"
+                            title="Tài liệu giới hạn người xem trong dự án"
+                          >
+                            <span className="material-symbols-outlined" style={{ fontSize: "13px" }}>
+                              lock_person
+                            </span>
+                            Giới hạn
+                          </span>
+                        )}
+                        {paper.visibilityScope === "PROJECT" && (
+                          <span
+                            className="paper-pill paper-pill-vis-project"
+                            title="Tài liệu lưu hành nội bộ dự án"
+                          >
+                            <span className="material-symbols-outlined" style={{ fontSize: "13px" }}>
+                              groups
+                            </span>
+                            Nội bộ dự án
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -1499,41 +1522,64 @@ const PaperSearchPage = () => {
                         )}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAiOpen(true);
-                          sendAiMessage(
-                            `Tóm tắt các phát hiện và đóng góp cốt lõi của bài báo "${paper.title}"`,
-                            {
-                              mode: "PAPER_SUMMARY",
-                              projectId: null,
-                              docId: paper.researchDocumentId || null,
-                              paperSnapshot: {
-                                id: paper.researchDocumentId || 0,
-                                title: paper.title || "",
-                                authors_text: (paper.authors || [])
-                                  .map((a) => (typeof a === "string" ? a : a?.name || ""))
-                                  .filter(Boolean)
-                                  .join(", "),
-                                publication_year: Number(paper.year) || 0,
-                                venue: paper.venue || "",
-                                doi: paper.doi || "",
-                                abstract: paper.abstract || "",
-                              },
-                            },
-                          );
-                        }}
-                        className="paper-btn-ai"
-                      >
-                        <span
-                          className="material-symbols-outlined"
-                          style={{ fontSize: "16px" }}
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openPaperSummaryPdfModal(paper, {
+                              projectId:
+                                filters.scope === "project" && Number(filters.projectId) > 0
+                                  ? Number(filters.projectId)
+                                  : null,
+                            })
+                          }
+                          className="paper-btn-ai"
+                          title="Tạo Phiếu Tóm tắt Học thuật & xuất file PDF A4 đọc offline"
                         >
-                          auto_awesome
-                        </span>
-                        <span>Tóm tắt nhanh AI</span>
-                      </button>
+                          <span
+                            className="material-symbols-outlined"
+                            style={{ fontSize: "16px" }}
+                          >
+                            picture_as_pdf
+                          </span>
+                          <span>PDF Tóm tắt</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAiOpen(true);
+                            sendAiMessage(
+                              `Tóm tắt các phát hiện và đóng góp cốt lõi của bài báo "${paper.title}"`,
+                              {
+                                mode: "PAPER_SUMMARY",
+                                projectId: null,
+                                docId: paper.researchDocumentId || null,
+                                paperSnapshot: {
+                                  id: paper.researchDocumentId || 0,
+                                  title: paper.title || "",
+                                  authors_text: (paper.authors || [])
+                                    .map((a) => (typeof a === "string" ? a : a?.name || ""))
+                                    .filter(Boolean)
+                                    .join(", "),
+                                  publication_year: Number(paper.year) || 0,
+                                  venue: paper.venue || "",
+                                  doi: paper.doi || "",
+                                  abstract: paper.abstract || "",
+                                },
+                              },
+                            );
+                          }}
+                          className="paper-btn-ai"
+                        >
+                          <span
+                            className="material-symbols-outlined"
+                            style={{ fontSize: "16px" }}
+                          >
+                            auto_awesome
+                          </span>
+                          <span>Tóm tắt nhanh AI</span>
+                        </button>
+                      </div>
                     </div>
                   </article>
                 );

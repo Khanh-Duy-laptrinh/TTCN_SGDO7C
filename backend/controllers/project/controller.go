@@ -2,6 +2,7 @@ package project
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -63,7 +64,6 @@ func (ctrl *Controller) CreateProject(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Dữ liệu tạo dự án không hợp lệ",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -77,9 +77,9 @@ func (ctrl *Controller) CreateProject(c *gin.Context) {
 			})
 			return
 		}
+		log.Printf("[Project] Lỗi tạo dự án user=%d: %v", userID, err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"message": "Không thể tạo dự án nghiên cứu",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -116,9 +116,9 @@ func (ctrl *Controller) GetProjects(c *gin.Context) {
 
 	res, err := ctrl.service.GetProjects(c.Request.Context(), userID, status, category, search, page, limit)
 	if err != nil {
+		log.Printf("[Project] Lỗi lấy danh sách dự án user=%d: %v", userID, err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"message": "Không thể lấy danh sách dự án",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -157,9 +157,9 @@ func (ctrl *Controller) GetProjectDetail(c *gin.Context) {
 			})
 			return
 		}
+		log.Printf("[Project] Lỗi lấy chi tiết dự án=%d: %v", projectID, err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"message": "Không thể lấy thông tin chi tiết dự án",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -193,7 +193,6 @@ func (ctrl *Controller) UpdateProject(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Dữ liệu cập nhật dự án không hợp lệ",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -226,9 +225,9 @@ func (ctrl *Controller) UpdateProject(c *gin.Context) {
 			})
 			return
 		}
+		log.Printf("[Project] Lỗi cập nhật dự án=%d: %v", projectID, err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"message": "Không thể cập nhật dự án",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -274,9 +273,9 @@ func (ctrl *Controller) DeleteProject(c *gin.Context) {
 			})
 			return
 		}
+		log.Printf("[Project] Lỗi đóng dự án=%d: %v", projectID, err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"message": "Không thể đóng & ẩn dự án",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -290,9 +289,9 @@ func (ctrl *Controller) DeleteProject(c *gin.Context) {
 func (ctrl *Controller) GetCategories(c *gin.Context) {
 	categories, err := ctrl.service.GetCategories(c.Request.Context())
 	if err != nil {
+		log.Printf("[Project] Lỗi tải danh mục lĩnh vực: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"message": "Không thể tải danh sách lĩnh vực",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -332,9 +331,9 @@ func (ctrl *Controller) GetProjectMembers(c *gin.Context) {
 			})
 			return
 		}
+		log.Printf("[Project] Lỗi tải thành viên dự án=%d: %v", projectID, err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"message": "Không thể tải danh sách thành viên",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -363,7 +362,6 @@ func (ctrl *Controller) AddProjectMember(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Dữ liệu thêm thành viên không hợp lệ",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -457,9 +455,9 @@ func (ctrl *Controller) RemoveProjectMember(c *gin.Context) {
 			})
 			return
 		}
+		log.Printf("[Project] Lỗi xóa thành viên dự án=%d: %v", projectID, err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"message": "Không thể xóa thành viên khỏi dự án",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -503,7 +501,6 @@ func (ctrl *Controller) UpdateProjectMemberRole(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Dữ liệu phân quyền thành viên không hợp lệ",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -528,9 +525,9 @@ func (ctrl *Controller) UpdateProjectMemberRole(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 			return
 		}
+		log.Printf("[Project] Lỗi cập nhật vai trò thành viên dự án=%d: %v", projectID, err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"message": "Không thể cập nhật vai trò thành viên",
-			"error":   err.Error(),
 		})
 		return
 	}

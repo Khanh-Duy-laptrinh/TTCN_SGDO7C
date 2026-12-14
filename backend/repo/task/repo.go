@@ -35,6 +35,7 @@ type Repository interface {
 	FindCommentByID(ctx context.Context, taskID uint, commentID uint) (*taskmodel.TaskComment, error)
 	DeleteComment(ctx context.Context, taskID uint, commentID uint) error
 	CountProjectProgress(ctx context.Context, projectID uint) (totalValid int64, doneCount int64, overdueCount int64, cancelledCount int64, progress int, err error)
+	ListDeadlineAlerts(ctx context.Context, projectID uint) ([]taskmodel.TaskDeadlineAlert, error)
 }
 
 type repository struct {
@@ -865,4 +866,92 @@ func (r *repository) CountProjectProgress(ctx context.Context, projectID uint) (
 		progress = int(row.DoneCount * 100 / row.TotalValid)
 	}
 	return row.TotalValid, row.DoneCount, row.OverdueCount, row.CancelledCount, progress, nil
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Truy vấn danh sách công việc sắp đến hạn / hạn hôm nay / quá hạn
+// - Cách hoạt động : Lọc các công việc chưa DONE/CANCELLED thuộc dự án ACTIVE,
+//                    đánh giá bằng evaluateDeadline dùng chung chuẩn 3 cấp với Kanban
+// - Lưu ý          : Nếu projectID > 0 chỉ lấy trong dự án đó; projectID == 0 quét toàn hệ thống
+// --------------------------------------------------------------------------
+func (r *repository) ListDeadlineAlerts(ctx context.Context, projectID uint) ([]taskmodel.TaskDeadlineAlert, error) {
+	type rawAlertRow struct {
+		TaskID        uint       `gorm:"column:task_id"`
+		ProjectID     uint       `gorm:"column:project_id"`
+		ProjectName   string     `gorm:"column:project_name"`
+		TaskTitle     string     `gorm:"column:task_title"`
+		Status        string     `gorm:"column:status"`
+		DueDate       *time.Time `gorm:"column:due_date"`
+		AssigneeID    uint       `gorm:"column:assignee_user_id"`
+		AssigneeName  string     `gorm:"column:assignee_name"`
+		AssigneeEmail string     `gorm:"column:assignee_email"`
+	}
+
+	var rows []rawAlertRow
+	args := []interface{}{}
+	projectFilter := ""
+	if projectID > 0 {
+		projectFilter = " AND p.id = ?"
+		args = append(args, projectID)
+	}
+
+	query := fmt.Sprintf(`
+		SELECT
+			t.id AS task_id,
+			p.id AS project_id,
+			COALESCE(p.project_name, '') AS project_name,
+			t.title AS task_title,
+			t.status AS status,
+			t.due_date AS due_date,
+			u.id AS assignee_user_id,
+			COALESCE(u.user_name, 'Thành viên') AS assignee_name,
+			COALESCE(u.email, '') AS assignee_email
+		FROM task t
+		JOIN project p ON p.id = t.project_id
+		JOIN task_member tm ON tm.task_id = t.id
+		JOIN user_account u ON u.id = tm.user_id
+		WHERE UPPER(p.status) = 'ACTIVE'
+		  AND UPPER(t.status) NOT IN ('DONE', 'CANCELLED')
+		  AND t.due_date IS NOT NULL
+		  AND UPPER(u.status) = 'ACTIVE'
+		  AND TRIM(COALESCE(u.email, '')) <> ''
+		  AND (p.owner_id = u.id OR EXISTS (
+			  SELECT 1 FROM project_member pm
+			  WHERE pm.project_id = p.id
+			    AND pm.user_id = u.id
+			    AND UPPER(pm.status) = 'ACTIVE'
+			    AND pm.leave_at IS NULL
+		  ))
+		  %s
+		ORDER BY t.due_date ASC, t.id ASC
+	`, projectFilter)
+
+	if err := r.db.WithContext(ctx).Raw(query, args...).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	alerts := make([]taskmodel.TaskDeadlineAlert, 0, len(rows))
+	for _, row := range rows {
+		status := strings.ToUpper(strings.TrimSpace(row.Status))
+		dueStr, _, dlStatus, dlLabel, _ := evaluateDeadline(row.DueDate, status, now)
+		if dlStatus != "OVERDUE" && dlStatus != "DUE_TODAY" && dlStatus != "DUE_SOON" {
+			continue
+		}
+		alerts = append(alerts, taskmodel.TaskDeadlineAlert{
+			TaskID:         row.TaskID,
+			ProjectID:      row.ProjectID,
+			ProjectCode:    fmt.Sprintf("PRJ-%03d", row.ProjectID),
+			ProjectName:    strings.TrimSpace(row.ProjectName),
+			TaskTitle:      strings.TrimSpace(row.TaskTitle),
+			Status:         status,
+			DueDate:        dueStr,
+			DeadlineStatus: dlStatus,
+			DeadlineLabel:  dlLabel,
+			AssigneeUserID: row.AssigneeID,
+			AssigneeName:   strings.TrimSpace(row.AssigneeName),
+			AssigneeEmail:  strings.TrimSpace(row.AssigneeEmail),
+		})
+	}
+	return alerts, nil
 }

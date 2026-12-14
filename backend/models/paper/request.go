@@ -36,6 +36,17 @@ type SaveVersionContentRequest struct {
 	Content       json.RawMessage `json:"content" binding:"required"`
 	ChangeSummary string          `json:"change_summary" binding:"max=1000"`
 	IsAutoSave    bool            `json:"is_auto_save"`
+	BaseRevision  string          `json:"base_revision"`
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Payload báo hiệu hiện diện đồng tác giả đang mở cùng bản thảo
+// - Cách hoạt động : Frontend gửi heartbeat định kỳ 12 giây lên RAM server
+// - Lưu ý          : Không lưu xuống MySQL, giữ nguyên đúng 20 bảng hiện có
+// --------------------------------------------------------------------------
+type TouchPresenceRequest struct {
+	VersionID uint   `json:"version_id"`
+	Action    string `json:"action"` // "" = heartbeat | "leave" = rời trang soạn thảo
 }
 
 // --------------------------------------------------------------------------

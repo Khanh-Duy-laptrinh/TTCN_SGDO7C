@@ -357,8 +357,10 @@
 
 .project-tab-pane-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 0.75rem 1rem;
 }
 
 .project-pane-title {
@@ -373,18 +375,42 @@
 .project-pane-add-btn {
   display: inline-flex;
   align-items: center;
-  gap: 0.25rem;
+  gap: 0.3rem;
   font-size: 0.75rem;
   font-weight: 600;
   color: #5138d6;
-  background: none;
-  border: none;
+  background-color: #eef2ff;
+  border: 1px solid #c7d2fe;
+  border-radius: 0.5rem;
+  padding: 0.38rem 0.72rem;
   cursor: pointer;
   text-decoration: none;
+  transition: background-color 150ms ease, border-color 150ms ease;
 }
 
 .project-pane-add-btn:hover {
-  text-decoration: underline;
+  background-color: #e0e7ff;
+  border-color: #a5b4fc;
+}
+
+.project-btn-upload-pdf {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #047857;
+  background-color: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-radius: 0.5rem;
+  padding: 0.38rem 0.72rem;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.project-btn-upload-pdf:hover {
+  background-color: #d1fae5;
+  border-color: #6ee7b7;
 }
 
 /* Reference List */
@@ -454,8 +480,10 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 0.45rem;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  max-width: 100%;
 }
 
 .project-ref-toolbar {
@@ -771,4 +799,287 @@
 .project-rag-badge.failed {
   background-color: #fee2e2;
   color: #b91c1c;
+}
+
+/* Modal Kéo-Thả Tải PDF Tài liệu Tham khảo */
+.pdf-upload-role-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: 0.75rem;
+  background: #f5f3ff;
+  border: 1px solid #ddd6fe;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: #3730a3;
+}
+
+.pdf-upload-role-notice .material-symbols-outlined {
+  font-size: 18px;
+  color: #5138d6;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.pdf-dropzone {
+  position: relative;
+  border: 2px dashed #cbd5e1;
+  border-radius: 0.875rem;
+  background: #f8fafc;
+  padding: 1.5rem 1.15rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0.45rem;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
+}
+
+.pdf-dropzone:hover,
+.pdf-dropzone.is-dragover {
+  border-color: #5138d6;
+  background: #eef2ff;
+}
+
+.pdf-dropzone.is-disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.pdf-dropzone-input {
+  display: none;
+}
+
+.pdf-dropzone-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  color: #5138d6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 6px rgba(81, 56, 214, 0.08);
+  margin-bottom: 0.15rem;
+}
+
+.pdf-dropzone.is-dragover .pdf-dropzone-icon {
+  background: #5138d6;
+  color: #ffffff;
+  border-color: #5138d6;
+}
+
+.pdf-dropzone-title {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.pdf-dropzone-sub {
+  margin: 0;
+  font-size: 0.72rem;
+  color: #64748b;
+  line-height: 1.4;
+}
+
+.pdf-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.pdf-queue-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.6rem 0.75rem;
+  border-radius: 0.65rem;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+}
+
+.pdf-queue-item.is-done {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+}
+
+.pdf-queue-item.is-error {
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+
+.pdf-queue-item.is-uploading {
+  border-color: #c7d2fe;
+  background: #eef2ff;
+}
+
+.pdf-queue-left {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.pdf-queue-file-icon {
+  font-size: 20px;
+  color: #dc2626;
+  flex-shrink: 0;
+}
+
+.pdf-queue-item.is-done .pdf-queue-file-icon {
+  color: #16a34a;
+}
+
+.pdf-queue-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.pdf-queue-name {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pdf-queue-sub {
+  font-size: 0.7rem;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pdf-queue-item.is-done .pdf-queue-sub {
+  color: #15803d;
+  font-weight: 600;
+}
+
+.pdf-queue-item.is-error .pdf-queue-sub {
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.pdf-queue-remove {
+  width: 26px;
+  height: 26px;
+  border-radius: 0.4rem;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pdf-queue-remove:hover:not(:disabled) {
+  background: #f1f5f9;
+  color: #dc2626;
+}
+
+.pdf-queue-remove:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.pdf-optional-toggle {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: 0.5rem;
+  border: 1px dashed #cbd5e1;
+  background: #ffffff;
+  color: #475569;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pdf-optional-toggle:hover {
+  border-color: #5138d6;
+  color: #5138d6;
+  background: #f8fafc;
+}
+
+.pdf-optional-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.85rem;
+  border-radius: 0.75rem;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+
+.pdf-empty-actions {
+  margin-top: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
+.project-vis-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  border: 1px solid transparent;
+}
+
+.project-vis-badge .material-symbols-outlined {
+  font-size: 13px;
+}
+
+.project-vis-badge.is-restricted {
+  background-color: #fef3c7;
+  color: #92400e;
+  border-color: #fde68a;
+}
+
+.project-vis-badge.is-project {
+  background-color: #eef2ff;
+  color: #3730a3;
+  border-color: #c7d2fe;
+}
+
+.project-vis-badge.is-public {
+  background-color: #ecfdf5;
+  color: #065f46;
+  border-color: #a7f3d0;
+}
+
+.pdf-visibility-box {
+  padding: 0.75rem 0.85rem;
+  border-radius: 0.75rem;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+}
+
+.pdf-upload-modal-footer {
+  padding: 0.85rem 1.5rem;
+  background-color: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+  flex-shrink: 0;
 }

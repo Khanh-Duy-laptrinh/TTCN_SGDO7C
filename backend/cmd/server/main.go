@@ -4,7 +4,10 @@ import (
 	"log"
 	"openresearch-backend/configs"
 	"openresearch-backend/routes"
+	"os"
+	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
 )
 
@@ -15,6 +18,11 @@ func main() {
 	}
 	if err != nil {
 		log.Printf("Không tìm thấy file .env, sử dụng biến môi trường hệ thống")
+	}
+
+	// Hỗ trợ chuyển chế độ GIN_MODE (vd: release khi triển khai thực tế)
+	if mode := strings.TrimSpace(os.Getenv("GIN_MODE")); mode != "" {
+		gin.SetMode(mode)
 	}
 
 	db := configs.ConnectMySQL()

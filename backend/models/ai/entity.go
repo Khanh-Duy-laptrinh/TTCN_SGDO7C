@@ -15,9 +15,10 @@ const (
 	ModeAuto             = "AUTO"
 	ModePaperSummary     = "PAPER_SUMMARY"
 	ModeClaimCritique    = "CLAIM_CRITIQUE"
-	ModeProjectRAG       = "PROJECT_RAG"
-	ModeManuscriptReview = "MANUSCRIPT_REVIEW"
-	ModeTaskAdvisor      = "TASK_ADVISOR"
+	ModeProjectRAG        = "PROJECT_RAG"
+	ModeManuscriptReview  = "MANUSCRIPT_REVIEW"
+	ModeManuscriptSuggest = "MANUSCRIPT_SUGGEST"
+	ModeTaskAdvisor       = "TASK_ADVISOR"
 )
 
 // --------------------------------------------------------------------------
@@ -69,12 +70,21 @@ type ChatSourceRef struct {
 	Score              float64 `json:"score,omitempty"`
 }
 
+// ManuscriptEditSuggestion lưu từng đề xuất sửa câu/đoạn để hiển thị bôi vàng kiểu Git Merge trên TipTap
+type ManuscriptEditSuggestion struct {
+	ID            string `json:"id"`
+	OriginalText  string `json:"original_text"`
+	SuggestedText string `json:"suggested_text"`
+	Reason        string `json:"reason,omitempty"`
+}
+
 // ChatMessageMetadata lưu cấu trúc hóa vào cột chat_message.metadata
 type ChatMessageMetadata struct {
-	Mode      string          `json:"mode,omitempty"`
-	Model     string          `json:"model,omitempty"`
-	ProjectID *uint           `json:"project_id,omitempty"`
-	PaperID   *uint           `json:"paper_id,omitempty"`
-	UsedRAG   bool            `json:"used_rag"`
-	Sources   []ChatSourceRef `json:"sources,omitempty"`
+	Mode        string                     `json:"mode,omitempty"`
+	Model       string                     `json:"model,omitempty"`
+	ProjectID   *uint                      `json:"project_id,omitempty"`
+	PaperID     *uint                      `json:"paper_id,omitempty"`
+	UsedRAG     bool                       `json:"used_rag"`
+	Sources     []ChatSourceRef            `json:"sources,omitempty"`
+	Suggestions []ManuscriptEditSuggestion `json:"suggestions,omitempty"`
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	dashmodel "openresearch-backend/models/dashboard"
+	rsd "openresearch-backend/models/rsdocument"
 
 	"gorm.io/gorm"
 )
@@ -51,10 +52,13 @@ func (r *repository) GetSummaryKPI(ctx context.Context, userID uint) (dashmodel.
 	}
 	summary.TotalProjects = totalProjects
 
-	// 2. Total references (chỉ đếm reference thuộc dự án hợp lệ của user)
+	// 2. Total references (chỉ đếm reference thuộc dự án hợp lệ & thỏa phân quyền xem 3 cấp của user)
 	var totalRefs int64
-	err = r.db.WithContext(ctx).Table("reference_document").
-		Where("project_id IN ("+activeProjectIDsSubquery+")", userID, userID).
+	err = r.db.WithContext(ctx).Table("reference_document ref").
+		Joins("INNER JOIN project p_ref ON p_ref.id = ref.project_id").
+		Joins("INNER JOIN research_document rd ON rd.id = ref.research_document_id").
+		Where("ref.project_id IN ("+activeProjectIDsSubquery+")", userID, userID).
+		Where(rsd.ProjectDocumentVisibilitySQL("rd", "p_ref"), rsd.ProjectDocumentVisibilityArgs(userID)...).
 		Count(&totalRefs).Error
 	if err != nil {
 		return summary, err
@@ -114,7 +118,7 @@ func (r *repository) GetRecentProjects(ctx context.Context, userID uint, limit i
 			COALESCE(p.description, '') AS description,
 			COALESCE(c.category_name, 'Trí tuệ nhân tạo (AI)') AS category_name,
 			p.status,
-			COALESCE((SELECT COUNT(*) FROM reference_document ref WHERE ref.project_id = p.id), 0) AS references_count,
+			COALESCE((SELECT COUNT(*) FROM reference_document ref INNER JOIN research_document rd ON rd.id = ref.research_document_id WHERE ref.project_id = p.id AND ` + rsd.ProjectDocumentVisibilitySQL("rd", "p") + `), 0) AS references_count,
 			COALESCE((SELECT COUNT(*) FROM paper pap WHERE pap.project_id = p.id AND UPPER(pap.status) <> 'ARCHIVED'), 0) AS manuscripts_count,
 			COALESCE((SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND UPPER(t.status) <> 'CANCELLED'), 0) AS total_tasks,
 			COALESCE((SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND UPPER(t.status) = 'DONE'), 0) AS completed_tasks
@@ -125,7 +129,8 @@ func (r *repository) GetRecentProjects(ctx context.Context, userID uint, limit i
 		ORDER BY p.updated_at DESC, p.id DESC
 		LIMIT ?
 	`
-	err := r.db.WithContext(ctx).Raw(query, userID, userID, limit).Scan(&rows).Error
+	projArgs := append(rsd.ProjectDocumentVisibilityArgs(userID), userID, userID, limit)
+	err := r.db.WithContext(ctx).Raw(query, projArgs...).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -200,27 +205,31 @@ type paperRow struct {
 
 func parseAuthors(raw string) string {
 	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "Nhiều tác giả"
+	if raw == "" || raw == "[]" {
+		return "Chưa rõ tác giả"
 	}
 	if strings.HasPrefix(raw, "[") {
 		// Thử unmarshal dạng []map[string]interface{}
 		var listObj []map[string]interface{}
-		if err := json.Unmarshal([]byte(raw), &listObj); err == nil && len(listObj) > 0 {
+		if err := json.Unmarshal([]byte(raw), &listObj); err == nil {
 			names := make([]string, 0, len(listObj))
 			for _, item := range listObj {
-				if n, ok := item["name"].(string); ok && n != "" {
-					names = append(names, n)
+				if n, ok := item["name"].(string); ok && strings.TrimSpace(n) != "" {
+					names = append(names, strings.TrimSpace(n))
 				}
 			}
 			if len(names) > 0 {
 				return strings.Join(names, ", ")
 			}
+			return "Chưa rõ tác giả"
 		}
 		// Thử unmarshal dạng []string
 		var listStr []string
-		if err := json.Unmarshal([]byte(raw), &listStr); err == nil && len(listStr) > 0 {
-			return strings.Join(listStr, ", ")
+		if err := json.Unmarshal([]byte(raw), &listStr); err == nil {
+			if len(listStr) > 0 {
+				return strings.Join(listStr, ", ")
+			}
+			return "Chưa rõ tác giả"
 		}
 	}
 	return raw
@@ -259,15 +268,20 @@ func (r *repository) GetRecentPapers(ctx context.Context, userID uint, limit int
 			COALESCE(rd.file_url, '') AS file_url,
 			rd.created_at
 		FROM research_document rd
-		WHERE rd.id IN (
-			SELECT ref.research_document_id 
-			FROM reference_document ref 
-			WHERE ref.project_id IN (` + activeProjectIDsSubquery + `)
+		WHERE EXISTS (
+			SELECT 1
+			FROM reference_document ref
+			INNER JOIN project p_vis ON p_vis.id = ref.project_id
+			WHERE ref.research_document_id = rd.id
+			  AND ref.project_id IN (` + activeProjectIDsSubquery + `)
+			  AND ` + rsd.ProjectDocumentVisibilitySQL("rd", "p_vis") + `
 		)
 		ORDER BY rd.created_at DESC, rd.id DESC
 		LIMIT ?
 	`
-	err := r.db.WithContext(ctx).Raw(query, userID, userID, limit).Scan(&rows).Error
+	paperArgs := append([]interface{}{userID, userID}, rsd.ProjectDocumentVisibilityArgs(userID)...)
+	paperArgs = append(paperArgs, limit)
+	err := r.db.WithContext(ctx).Raw(query, paperArgs...).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}

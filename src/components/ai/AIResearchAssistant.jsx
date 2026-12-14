@@ -29,23 +29,82 @@ const renderInlineTokens = (line, keyPrefix) => {
   });
 };
 
+const parseMarkdownTableCells = (line) => {
+  const trimmed = String(line || "").trim();
+  const stripped = trimmed.replace(/^\|/, "").replace(/\|$/, "");
+  return stripped.split("|").map((cell) => cell.trim());
+};
+
+const isMarkdownTableSeparator = (line) => {
+  const trimmed = String(line || "").trim();
+  if (!trimmed.includes("|") || !trimmed.includes("-")) return false;
+  return /^\|?(\s*:?-+:?\s*\|)+\s*(:?-+:?\s*\|?)?$/.test(trimmed);
+};
+
 const renderSafeMarkdown = (rawText) => {
   const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
   const blocks = [];
 
-  lines.forEach((line, idx) => {
-    const trimmed = line.trim();
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const trimmed = lines[idx].trim();
     if (!trimmed) {
       blocks.push(<div key={`sp-${idx}`} className="ai-md-spacer" />);
-      return;
+      continue;
     }
+
+    // Hỗ trợ hiển thị bảng Scorecard Markdown (GFM Table) bằng JSX thuần an toàn XSS
+    if (
+      trimmed.startsWith("|") &&
+      idx + 1 < lines.length &&
+      isMarkdownTableSeparator(lines[idx + 1])
+    ) {
+      const headers = parseMarkdownTableCells(trimmed);
+      const bodyRows = [];
+      let cursor = idx + 2;
+      while (cursor < lines.length && lines[cursor].trim().startsWith("|")) {
+        bodyRows.push(parseMarkdownTableCells(lines[cursor]));
+        cursor += 1;
+      }
+      blocks.push(
+        <div key={`tbl-${idx}`} className="ai-md-table-wrap">
+          <table className="ai-md-table">
+            <thead>
+              <tr>
+                {headers.map((h, hIdx) => (
+                  <th key={`th-${idx}-${hIdx}`}>
+                    {renderInlineTokens(h, `th-${idx}-${hIdx}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {bodyRows.map((row, rIdx) => (
+                <tr key={`tr-${idx}-${rIdx}`}>
+                  {headers.map((_, cIdx) => (
+                    <td key={`td-${idx}-${rIdx}-${cIdx}`}>
+                      {renderInlineTokens(
+                        row[cIdx] ?? "",
+                        `td-${idx}-${rIdx}-${cIdx}`,
+                      )}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+      idx = cursor - 1;
+      continue;
+    }
+
     if (trimmed.startsWith("> ")) {
       blocks.push(
         <blockquote key={`bq-${idx}`} className="ai-md-quote">
           {renderInlineTokens(trimmed.slice(2), `bq-${idx}`)}
         </blockquote>,
       );
-      return;
+      continue;
     }
     if (trimmed.startsWith("### ")) {
       blocks.push(
@@ -53,7 +112,7 @@ const renderSafeMarkdown = (rawText) => {
           {renderInlineTokens(trimmed.slice(4), `h3-${idx}`)}
         </h5>,
       );
-      return;
+      continue;
     }
     if (trimmed.startsWith("## ")) {
       blocks.push(
@@ -61,7 +120,7 @@ const renderSafeMarkdown = (rawText) => {
           {renderInlineTokens(trimmed.slice(3), `h2-${idx}`)}
         </h4>,
       );
-      return;
+      continue;
     }
     if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
       blocks.push(
@@ -70,7 +129,7 @@ const renderSafeMarkdown = (rawText) => {
           <span>{renderInlineTokens(trimmed.slice(2), `ul-${idx}`)}</span>
         </div>,
       );
-      return;
+      continue;
     }
     if (/^\d+\.\s+/.test(trimmed)) {
       const m = trimmed.match(/^(\d+\.)\s+(.*)$/);
@@ -80,14 +139,14 @@ const renderSafeMarkdown = (rawText) => {
           <span>{renderInlineTokens(m[2], `ol-${idx}`)}</span>
         </div>,
       );
-      return;
+      continue;
     }
     blocks.push(
       <p key={`p-${idx}`} className="ai-md-p">
         {renderInlineTokens(trimmed, `p-${idx}`)}
       </p>,
     );
-  });
+  }
 
   return blocks;
 };
@@ -114,6 +173,7 @@ const AIResearchAssistant = () => {
     startNewAiSession,
     deleteAiSession,
     sendAiMessage,
+    reapplyEditorAiSuggestions,
     aiSuggestions,
     isAiThinking,
     aiError,
@@ -152,6 +212,12 @@ const AIResearchAssistant = () => {
 
   const modeOptions = [
     { value: "AUTO", label: "Tự động" },
+    ...(aiScope?.paperId
+      ? [
+          { value: "MANUSCRIPT_REVIEW", label: "Đánh giá bài báo" },
+          { value: "MANUSCRIPT_SUGGEST", label: "Gợi ý sửa bài" },
+        ]
+      : []),
     ...(aiScope?.projectId
       ? [{ value: "PROJECT_RAG", label: "Kho tài liệu" }]
       : []),
@@ -380,6 +446,42 @@ const AIResearchAssistant = () => {
                       ) : (
                         <p>{msg.text}</p>
                       )}
+
+                      {msg.sender === "ai" &&
+                        Array.isArray(msg.metadata?.suggestions) &&
+                        msg.metadata.suggestions.length > 0 && (
+                          <div className="ai-edits-summary-card">
+                            <div className="ai-edits-summary-header">
+                              <span className="ai-edits-summary-badge">
+                                ✨ Đã đề xuất {msg.metadata.suggestions.length} đoạn sửa trực tiếp trên bản thảo
+                              </span>
+                              {Number(aiScope?.paperId) > 0 &&
+                                (!msg.metadata?.paper_id ||
+                                  Number(msg.metadata.paper_id) === Number(aiScope.paperId)) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      reapplyEditorAiSuggestions?.(msg.metadata.suggestions)
+                                    }
+                                    className="ai-edits-reapply-btn"
+                                    title="Tìm và bôi vàng lại các đoạn này trên trang giấy"
+                                  >
+                                    Đánh dấu lại lên bài
+                                  </button>
+                                )}
+                            </div>
+                            <div className="ai-edits-summary-list">
+                              {msg.metadata.suggestions.map((sug, sIdx) => (
+                                <div key={sug.id || sIdx} className="ai-edits-summary-item">
+                                  <span className="ai-edits-item-index">#{sIdx + 1}</span>
+                                  <span className="ai-edits-item-text">
+                                    {sug.reason || sug.suggested_text}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
 
                       {msg.sender === "ai" && sources.length > 0 && (
                         <div className="ai-sources-box">

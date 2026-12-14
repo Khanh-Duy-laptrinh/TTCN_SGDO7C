@@ -3,6 +3,7 @@ package ai
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -284,6 +285,12 @@ func (c *GeminiClient) BatchEmbedTexts(ctx context.Context, texts []string, task
 	return allVectors, nil
 }
 
+// InlineMediaPart đóng gói dữ liệu đa phương tiện (ảnh biểu đồ hoặc PDF scan) gửi kèm Gemini Multimodal
+type InlineMediaPart struct {
+	MIMEType string
+	Data     []byte
+}
+
 // GenerateChat sinh câu trả lời học thuật; tự động chuyển sang model dự phòng nếu model chính quá tải/404/treo
 func (c *GeminiClient) GenerateChat(
 	ctx context.Context,
@@ -291,6 +298,23 @@ func (c *GeminiClient) GenerateChat(
 	history []GeminiTurn,
 	userPrompt string,
 	temperature float64,
+) (reply string, usedModel string, err error) {
+	return c.GenerateChatWithMedia(ctx, systemInstruction, history, userPrompt, temperature, nil)
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Gọi Gemini Multimodal hỗ trợ kèm ảnh biểu đồ hoặc tài liệu PDF scan
+// - Cách hoạt động : Đính kèm danh sách InlineMediaPart dưới dạng inline_data base64
+//                    vào lượt cuối cùng, vẫn giữ cơ chế xoay vòng model dự phòng.
+// - Lưu ý          : Nếu media rỗng sẽ hoạt động giống hệt GenerateChat văn bản thuần
+// --------------------------------------------------------------------------
+func (c *GeminiClient) GenerateChatWithMedia(
+	ctx context.Context,
+	systemInstruction string,
+	history []GeminiTurn,
+	userPrompt string,
+	temperature float64,
+	media []InlineMediaPart,
 ) (reply string, usedModel string, err error) {
 	if !c.IsConfigured() {
 		return "", "", ErrGeminiNotConfigured
@@ -311,9 +335,24 @@ func (c *GeminiClient) GenerateChat(
 			"parts": []map[string]string{{"text": text}},
 		})
 	}
+
+	userParts := make([]map[string]interface{}, 0, len(media)+1)
+	for _, part := range media {
+		if len(part.Data) == 0 || strings.TrimSpace(part.MIMEType) == "" {
+			continue
+		}
+		userParts = append(userParts, map[string]interface{}{
+			"inline_data": map[string]string{
+				"mime_type": strings.TrimSpace(part.MIMEType),
+				"data":      base64.StdEncoding.EncodeToString(part.Data),
+			},
+		})
+	}
+	userParts = append(userParts, map[string]interface{}{"text": userPrompt})
+
 	contents = append(contents, map[string]interface{}{
 		"role":  "user",
-		"parts": []map[string]string{{"text": userPrompt}},
+		"parts": userParts,
 	})
 
 	payload := map[string]interface{}{
@@ -332,7 +371,7 @@ func (c *GeminiClient) GenerateChat(
 	models := c.candidateChatModels()
 	var lastErr error
 	for idx, modelName := range models {
-		attemptCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		attemptCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 		path := fmt.Sprintf("/models/%s:generateContent", modelName)
 		status, raw, reqErr := c.doRequest(attemptCtx, path, payload)
 		cancel()
@@ -360,6 +399,46 @@ func (c *GeminiClient) GenerateChat(
 	}
 
 	return "", c.ChatModel(), lastErr
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: OCR PDF ảnh scan bằng Gemini Multimodal khi ledongthuc/pdf đọc thiếu chữ
+// - Cách hoạt động : Giới hạn tệp <= 8MB, gửi application/pdf inline_data yêu cầu
+//                    trích xuất trung thực văn bản, bảng số liệu và công thức
+// - Lưu ý          : Cắt kết quả tối đa 150.000 runes đồng bộ với full_text MySQL
+// --------------------------------------------------------------------------
+func (c *GeminiClient) ExtractScannedPDFText(ctx context.Context, pdfBytes []byte) (string, error) {
+	if !c.IsConfigured() {
+		return "", ErrGeminiNotConfigured
+	}
+	if len(pdfBytes) == 0 || !bytes.HasPrefix(pdfBytes, []byte("%PDF-")) {
+		return "", errors.New("dữ liệu PDF OCR không hợp lệ")
+	}
+	if len(pdfBytes) > 8*1024*1024 {
+		return "", errors.New("tệp PDF scan vượt quá 8MB cho phép gửi OCR Gemini")
+	}
+
+	sysPrompt := "Bạn là hệ thống OCR học thuật chính xác tuyệt đối. Chỉ trích xuất nguyên văn nội dung chữ, bảng biểu và công thức có trong tài liệu PDF đính kèm; tuyệt đối không bình luận thêm hoặc bịa đặt thông tin không có trong tài liệu."
+	userPrompt := "Hãy trích xuất toàn bộ văn bản khoa học từ tệp PDF đính kèm theo đúng thứ tự mục lục (giữ nguyên tiêu đề, đoạn văn, nội dung bảng ở dạng văn bản đọc được). Nếu tệp mờ không đọc được chữ, trả lời ngắn gọn: UNREADABLE_PDF."
+
+	reply, _, err := c.GenerateChatWithMedia(ctx, sysPrompt, nil, userPrompt, 0.1, []InlineMediaPart{
+		{
+			MIMEType: "application/pdf",
+			Data:     pdfBytes,
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	clean := strings.TrimSpace(reply)
+	if clean == "" || strings.Contains(clean, "UNREADABLE_PDF") || len([]rune(clean)) < 200 {
+		return "", errors.New("Gemini OCR không trích xuất được đủ nội dung văn bản từ PDF scan")
+	}
+	runes := []rune(clean)
+	if len(runes) > maxPDFRunesToKeep {
+		clean = string(runes[:maxPDFRunesToKeep])
+	}
+	return clean, nil
 }
 
 func extractGeminiCandidateText(raw []byte) (string, error) {

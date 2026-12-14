@@ -27,13 +27,18 @@ const CitationModal = () => {
   const [selectedDocId, setSelectedDocId] = useState(0);
 
   const normalizedRefs = useMemo(() => {
-    return (editorBridgeState?.projectReferences || []).map((ref) =>
-      normalizeDocumentRecord({
-        ...(ref.document || ref),
-        in_system: true,
-        reference_id: ref.reference_id,
-      }),
-    );
+    return (editorBridgeState?.projectReferences || [])
+      .map((ref) =>
+        normalizeDocumentRecord({
+          ...(ref.document || ref),
+          in_system: true,
+          reference_id: ref.reference_id,
+          restricted_mask: Boolean(
+            ref.restricted_mask ?? ref.document?.restricted_mask,
+          ),
+        }),
+      )
+      .filter((p) => !p.restrictedMask);
   }, [editorBridgeState?.projectReferences]);
 
   useEffect(() => {

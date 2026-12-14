@@ -239,6 +239,53 @@ export const useManuscriptFeature = (_user, projects, setProjects, showToast) =>
     [adjustProjectManuscriptCount, showToast],
   );
 
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Khởi chạy kiểm tra tương đồng nội bộ, theo dõi tiến trình và tải lịch sử
+  // - Cách hoạt động : Backend chạy bất đồng bộ (PENDING -> PROCESSING -> COMPLETED/FAILED),
+  //                    tái sử dụng khi cả content_hash lẫn corpus_hash còn khớp và !force
+  // - Lưu ý          : Không gửi nội dung bản thảo ra dịch vụ bên thứ ba
+  // --------------------------------------------------------------------------
+  const startIntegrityCheck = useCallback(async (projectId, paperId, options = {}) => {
+    const payload = typeof options === "object" && options !== null
+      ? {
+          version_id: Number(options.versionId || 0),
+          scope: options.scope || "PROJECT",
+          force: Boolean(options.force),
+        }
+      : {
+          version_id: Number(options || 0),
+          scope: "PROJECT",
+          force: false,
+        };
+    const res = await fetch(`${API_BASE}/api/projects/${projectId}/papers/${paperId}/integrity-checks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || "Không thể kiểm tra tương đồng nội bộ");
+    return data;
+  }, []);
+
+  const fetchIntegrityChecks = useCallback(async (projectId, paperId, versionId) => {
+    const res = await fetch(`${API_BASE}/api/projects/${projectId}/papers/${paperId}/integrity-checks?version_id=${versionId}`, {
+      credentials: "include",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || "Không thể tải báo cáo tương đồng");
+    return Array.isArray(data.checks) ? data.checks : [];
+  }, []);
+
+  const fetchIntegrityCheckDetail = useCallback(async (projectId, paperId, checkId) => {
+    const res = await fetch(`${API_BASE}/api/projects/${projectId}/papers/${paperId}/integrity-checks/${checkId}`, {
+      credentials: "include",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || "Không thể cập nhật trạng thái báo cáo tương đồng");
+    return data;
+  }, []);
+
   return {
     templates,
     loadingTemplates,
@@ -247,6 +294,9 @@ export const useManuscriptFeature = (_user, projects, setProjects, showToast) =>
     createPaper,
     updatePaperMeta,
     archivePaper,
+    startIntegrityCheck,
+    fetchIntegrityChecks,
+    fetchIntegrityCheckDetail,
     editorBridgeState,
     registerEditorCitationBridge,
     clearEditorCitationBridge,

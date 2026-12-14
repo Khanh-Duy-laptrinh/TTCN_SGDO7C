@@ -731,6 +731,18 @@
   border: 1px solid #e2e8f0;
 }
 
+.paper-pill-vis-restricted {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fde68a;
+}
+
+.paper-pill-vis-project {
+  background: #eef2ff;
+  color: #3730a3;
+  border: 1px solid #c7d2fe;
+}
+
 .paper-pill-project {
   background: #f5f3ff;
   color: #5138d6;

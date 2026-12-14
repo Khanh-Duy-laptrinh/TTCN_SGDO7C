@@ -8,6 +8,7 @@ import (
 	"time"
 
 	projectmodel "openresearch-backend/models/project"
+	rsd "openresearch-backend/models/rsdocument"
 
 	"gorm.io/gorm"
 )
@@ -254,14 +255,15 @@ func (r *repository) ListByUserID(ctx context.Context, userID uint, status strin
 			p.created_at,
 			p.updated_at,
 			COALESCE((SELECT COUNT(*) FROM project_member pm WHERE pm.project_id = p.id AND pm.status = 'ACTIVE' AND pm.leave_at IS NULL), 1) AS members_count,
-			COALESCE((SELECT COUNT(*) FROM reference_document ref WHERE ref.project_id = p.id), 0) AS references_count,
+			COALESCE((SELECT COUNT(*) FROM reference_document ref INNER JOIN research_document rd ON rd.id = ref.research_document_id WHERE ref.project_id = p.id AND ` + rsd.ProjectDocumentVisibilitySQL("rd", "p") + `), 0) AS references_count,
 			COALESCE((SELECT COUNT(*) FROM paper pap WHERE pap.project_id = p.id AND UPPER(pap.status) <> 'ARCHIVED'), 0) AS manuscripts_count,
 			COALESCE((SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND UPPER(t.status) <> 'CANCELLED'), 0) AS total_tasks,
 			COALESCE((SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND UPPER(t.status) = 'DONE'), 0) AS completed_tasks
 	` + whereClause + " ORDER BY p.updated_at DESC, p.id DESC LIMIT ? OFFSET ?"
 
-	// Tạo slice tham số mới để tránh ghi đè lên filterArgs (5 tham số viewer ở SELECT -> filterArgs -> limit/offset)
+	// Tạo slice tham số mới để tránh ghi đè lên filterArgs (5 tham số viewer ở SELECT -> 3 tham số visibility -> filterArgs -> limit/offset)
 	queryArgs := []interface{}{userID, userID, userID, userID, userID}
+	queryArgs = append(queryArgs, rsd.ProjectDocumentVisibilityArgs(userID)...)
 	queryArgs = append(queryArgs, filterArgs...)
 	queryArgs = append(queryArgs, limit, offset)
 	if err := r.db.WithContext(ctx).Raw(query, queryArgs...).Scan(&rows).Error; err != nil {
@@ -283,6 +285,10 @@ func (r *repository) ListByUserID(ctx context.Context, userID uint, status strin
 // --------------------------------------------------------------------------
 func (r *repository) findByIDWithViewer(ctx context.Context, projectID uint, viewerID uint) (*projectmodel.ProjectResponse, error) {
 	var row projectRow
+	refCountExpr := `COALESCE((SELECT COUNT(*) FROM reference_document ref WHERE ref.project_id = p.id), 0)`
+	if viewerID > 0 {
+		refCountExpr = `COALESCE((SELECT COUNT(*) FROM reference_document ref INNER JOIN research_document rd ON rd.id = ref.research_document_id WHERE ref.project_id = p.id AND ` + rsd.ProjectDocumentVisibilitySQL("rd", "p") + `), 0)`
+	}
 	query := `
 		SELECT 
 			p.id,
@@ -313,7 +319,7 @@ func (r *repository) findByIDWithViewer(ctx context.Context, projectID uint, vie
 			p.created_at,
 			p.updated_at,
 			COALESCE((SELECT COUNT(*) FROM project_member pm WHERE pm.project_id = p.id AND pm.status = 'ACTIVE' AND pm.leave_at IS NULL), 1) AS members_count,
-			COALESCE((SELECT COUNT(*) FROM reference_document ref WHERE ref.project_id = p.id), 0) AS references_count,
+			` + refCountExpr + ` AS references_count,
 			COALESCE((SELECT COUNT(*) FROM paper pap WHERE pap.project_id = p.id AND UPPER(pap.status) <> 'ARCHIVED'), 0) AS manuscripts_count,
 			COALESCE((SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND UPPER(t.status) <> 'CANCELLED'), 0) AS total_tasks,
 			COALESCE((SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND UPPER(t.status) = 'DONE'), 0) AS completed_tasks
@@ -322,7 +328,12 @@ func (r *repository) findByIDWithViewer(ctx context.Context, projectID uint, vie
 		WHERE p.id = ?
 		LIMIT 1
 	`
-	if err := r.db.WithContext(ctx).Raw(query, viewerID, viewerID, viewerID, viewerID, viewerID, projectID).Scan(&row).Error; err != nil {
+	args := []interface{}{viewerID, viewerID, viewerID, viewerID, viewerID}
+	if viewerID > 0 {
+		args = append(args, rsd.ProjectDocumentVisibilityArgs(viewerID)...)
+	}
+	args = append(args, projectID)
+	if err := r.db.WithContext(ctx).Raw(query, args...).Scan(&row).Error; err != nil {
 		return nil, err
 	}
 	if row.ID == 0 {

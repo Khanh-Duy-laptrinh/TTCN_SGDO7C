@@ -28,8 +28,22 @@ type SendChatRequest struct {
 	SessionID     *uint               `json:"session_id"`
 	ProjectID     *uint               `json:"project_id"`
 	PaperID       *uint               `json:"paper_id"`
+	VersionID     *uint               `json:"version_id"`
 	DocID         *uint               `json:"doc_id"`
 	Mode          string              `json:"mode"`
 	Message       string              `json:"message" binding:"required,min=1,max=12000"`
+	SelectedText  string              `json:"selected_text" binding:"max=6000"`
+	DraftBody     string              `json:"draft_body" binding:"max=20000"`
+	PaperSnapshot *PaperSnapshotInput `json:"paper_snapshot,omitempty"`
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Payload yêu cầu tạo Phiếu Tóm tắt Học thuật có cấu trúc cho 1 bài báo
+// - Cách hoạt động : Nhận doc_id trong DB (kèm project_id tùy chọn) hoặc snapshot từ OpenAlex
+// - Lưu ý          : Kết quả dùng để xem trước A4 và lưu thành tệp PDF Tiếng Việt đọc offline
+// --------------------------------------------------------------------------
+type PaperSummaryBriefRequest struct {
+	ProjectID     *uint               `json:"project_id"`
+	DocID         *uint               `json:"doc_id"`
 	PaperSnapshot *PaperSnapshotInput `json:"paper_snapshot,omitempty"`
 }

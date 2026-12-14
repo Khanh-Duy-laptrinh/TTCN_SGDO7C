@@ -1,6 +1,7 @@
 package task
 
 import (
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -86,6 +87,9 @@ func extractProjectTaskContext(c *gin.Context, requireTaskID bool) (uint, uint, 
 }
 
 func respondServiceError(c *gin.Context, err *taskservice.ServiceError) {
+	if err.StatusCode >= http.StatusInternalServerError && err.Err != nil {
+		log.Printf("[Task] Lỗi nội bộ (%d): %v", err.StatusCode, err.Err)
+	}
 	c.JSON(err.StatusCode, gin.H{
 		"message": err.Message,
 	})
@@ -120,7 +124,6 @@ func (ctrl *Controller) CreateTask(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Dữ liệu tạo công việc không hợp lệ (cần tiêu đề, hạn chót và ít nhất 1 thành viên)",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -144,7 +147,6 @@ func (ctrl *Controller) UpdateTask(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Dữ liệu cập nhật công việc không hợp lệ",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -168,7 +170,6 @@ func (ctrl *Controller) UpdateTaskStatus(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Trạng thái công việc không hợp lệ",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -192,7 +193,6 @@ func (ctrl *Controller) AddTaskMedia(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Dữ liệu tài liệu đính kèm không hợp lệ",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -239,7 +239,6 @@ func (ctrl *Controller) AddSubtask(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Tên công việc nhỏ không hợp lệ",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -326,7 +325,6 @@ func (ctrl *Controller) AddComment(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"message": "Nội dung bình luận không hợp lệ",
-			"error":   err.Error(),
 		})
 		return
 	}
@@ -364,5 +362,33 @@ func (ctrl *Controller) DeleteComment(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"comments": comments,
+	})
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Xử lý POST /api/projects/:id/task-reminders gửi Email nhắc hạn 3 cấp
+// - Cách hoạt động : Chỉ Chủ nhiệm đề tài trong dự án ACTIVE mới được gọi
+// - Lưu ý          : Trả số email đã gửi thành công và tổng số lượt đến hạn
+// --------------------------------------------------------------------------
+func (ctrl *Controller) RemindProjectDeadlines(c *gin.Context) {
+	userID, projectID, _, ok := extractProjectTaskContext(c, false)
+	if !ok {
+		return
+	}
+
+	sentCount, totalAlerts, svcErr := ctrl.service.SendProjectDeadlineReminders(c.Request.Context(), userID, projectID)
+	if svcErr != nil {
+		respondServiceError(c, svcErr)
+		return
+	}
+
+	msg := "Hiện không có công việc nào sắp đến hạn hoặc quá hạn cần nhắc"
+	if totalAlerts > 0 {
+		msg = "Đã gửi " + strconv.Itoa(sentCount) + "/" + strconv.Itoa(totalAlerts) + " lượt email nhắc hạn công việc"
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"message":      msg,
+		"sent_count":   sentCount,
+		"total_alerts": totalAlerts,
 	})
 }
