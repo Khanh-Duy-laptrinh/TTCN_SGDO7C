@@ -55,7 +55,6 @@ type EntitySearchResult struct {
 	CanManageVisibility bool         `json:"can_manage_visibility"`
 	InSystem            bool         `json:"in_system"`
 	OpenAlexID          string       `json:"openalex_id"`
-	ArxivID             string       `json:"arxiv_id,omitempty"`
 	Title               string       `json:"title" gorm:"size:500;not null"`
 	Authors             string       `json:"authors" gorm:"type:json"`
 	Abstract            string       `json:"abstract"`

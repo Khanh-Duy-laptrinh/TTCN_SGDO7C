@@ -1,0 +1,109 @@
+<mxfile host="Electron" agent="OpenResearch STU Generator" version="24.7.17">
+  <diagram id="act_3_13" name="3-13 Lưu PDF 3 cấp &amp; RAG">
+    <mxGraphModel dx="1200" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="820" pageHeight="985" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="act_3_13_s" value="" style="ellipse;html=1;shape=startState;fillColor=#000000;strokeColor=#ff0000;" vertex="1" parent="1">
+          <mxGeometry x="345" y="13" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_up_pdf" value="Chọn bài báo hoặc Kéo-thả PDF (≤ 15 MB) &amp; Phân quyền 3 cấp" style="rounded=1;whiteSpace=wrap;html=1;arcSize=26;fillColor=#ffffff;strokeColor=#000000;fontFamily=Times New Roman;fontSize=11.5;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="222.5" y="79" width="275" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_q_chk" value="Hợp lệ quyền &amp;&lt;br&gt;Định dạng PDF?" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#000000;fontFamily=Times New Roman;fontSize=11;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="267.5" y="155" width="185" height="66" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_err_up" value="Hiển thị lỗi 400 / 403" style="rounded=1;whiteSpace=wrap;html=1;arcSize=26;fillColor=#ffffff;strokeColor=#000000;fontFamily=Times New Roman;fontSize=11.5;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="15.5" y="166" width="165" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_end_err" value="" style="ellipse;html=1;shape=endState;fillColor=#000000;strokeColor=#ff0000;" vertex="1" parent="1">
+          <mxGeometry x="83" y="245" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_sv_db" value="Lưu SHA-256, Ghi DB &amp; Trả 201 (Đẩy Worker Sem=2)" style="rounded=1;whiteSpace=wrap;html=1;arcSize=26;fillColor=#ffffff;strokeColor=#000000;fontFamily=Times New Roman;fontSize=11.5;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="230" y="252" width="260" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_ext_pdf" value="Bóc văn bản thuần Go (ledongthuc/pdf)" style="rounded=1;whiteSpace=wrap;html=1;arcSize=26;fillColor=#ffffff;strokeColor=#000000;fontFamily=Times New Roman;fontSize=11.5;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="240" y="330" width="240" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_q_len" value="Văn bản ≥&lt;br&gt;250 ký tự?" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#000000;fontFamily=Times New Roman;fontSize=11;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="275" y="403" width="170" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_q_size" value="Tệp PDF&lt;br&gt;≤ 8 MB?" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#000000;fontFamily=Times New Roman;fontSize=11;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="280" y="504" width="160" height="62" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_do_ocr" value="Chạy Gemini Multimodal OCR" style="rounded=1;whiteSpace=wrap;html=1;arcSize=26;fillColor=#ffffff;strokeColor=#000000;fontFamily=Times New Roman;fontSize=11.5;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="127.5" y="599" width="175" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_do_abs" value="Lùi an toàn về Abstract" style="rounded=1;whiteSpace=wrap;html=1;arcSize=26;fillColor=#ffffff;strokeColor=#000000;fontFamily=Times New Roman;fontSize=11.5;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="415" y="599" width="180" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_m_ocr" value="" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="342" y="670" width="36" height="28" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_m_chunk" value="" style="rhombus;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="342" y="724" width="36" height="28" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_chunk" value="Chia đoạn 1.000 runes &amp; Vector 768 chiều (Qdrant COMPLETED)" style="rounded=1;whiteSpace=wrap;html=1;arcSize=26;fillColor=#ffffff;strokeColor=#000000;fontFamily=Times New Roman;fontSize=11.5;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="227.5" y="779" width="265" height="46" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_use_ui" value="Xem PDF (lọc 3 cấp), Mindmap AI hoặc Phiếu Tóm tắt" style="rounded=1;whiteSpace=wrap;html=1;arcSize=26;fillColor=#ffffff;strokeColor=#000000;fontFamily=Times New Roman;fontSize=11.5;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="227.5" y="852" width="265" height="44" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_end_ok" value="" style="ellipse;html=1;shape=endState;fillColor=#000000;strokeColor=#ff0000;" vertex="1" parent="1">
+          <mxGeometry x="345" y="925" width="30" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_e1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;verticalAlign=bottom;endArrow=open;endSize=8;strokeColor=#ff0000;defaultLabelBackgroundColor=page;labelPadding=0 4;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_s" target="act_3_13_up_pdf">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_e2" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_up_pdf" target="act_3_13_q_chk">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_e3" value="[Không hợp lệ]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_q_chk" target="act_3_13_err_up">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_e4" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_err_up" target="act_3_13_end_err">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_e5" value="[Hợp lệ]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_q_chk" target="act_3_13_sv_db">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_e6" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_sv_db" target="act_3_13_ext_pdf">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_e7" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_ext_pdf" target="act_3_13_q_len">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_e8" value="[PDF scan]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_q_len" target="act_3_13_q_size">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_e9" value="[≤ 8 MB]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_q_size" target="act_3_13_do_ocr">
+          <mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="215" y="535" /></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="act_3_13_e10" value="[&gt; 8 MB]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_q_size" target="act_3_13_do_abs">
+          <mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="505" y="535" /></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="act_3_13_e11" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_do_ocr" target="act_3_13_m_ocr">
+          <mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="215" y="684" /></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="act_3_13_e12" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_do_abs" target="act_3_13_m_ocr">
+          <mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="505" y="684" /></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="act_3_13_e13" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_m_ocr" target="act_3_13_m_chunk">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_e14" value="[Đủ ≥ 250 ký tự]" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_q_len" target="act_3_13_m_chunk">
+          <mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="665" y="435" /><mxPoint x="665" y="738" /></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="act_3_13_e15" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_m_chunk" target="act_3_13_chunk">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_e16" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_chunk" target="act_3_13_use_ui">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="act_3_13_e17" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;endArrow=open;endFill=0;strokeColor=#000000;fontFamily=Times New Roman;fontSize=10.5;fontColor=#000000;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="act_3_13_use_ui" target="act_3_13_end_ok">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

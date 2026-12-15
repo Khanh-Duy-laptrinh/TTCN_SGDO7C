@@ -59,8 +59,6 @@ type SaveReferenceRequest struct {
 	ResearchDocumentID uint        `json:"research_document_id"`
 	Source             string      `json:"source"`
 	OpenAlexID         string      `json:"openalex_id"`
-	SemanticScholarID  string      `json:"semantic_scholar_id"`
-	ArxivID            string      `json:"arxiv_id"`
 	DOI                string      `json:"doi"`
 	Title              string      `json:"title" binding:"required"`
 	Authors            interface{} `json:"authors"`

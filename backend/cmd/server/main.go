@@ -21,6 +21,7 @@ func main() {
 	}
 
 	// Hỗ trợ chuyển chế độ GIN_MODE (vd: release khi triển khai thực tế)
+	// Hỗ trợ chuyển chế độ GIN_MODE (vd: release khi triển khai thực tế)
 	if mode := strings.TrimSpace(os.Getenv("GIN_MODE")); mode != "" {
 		gin.SetMode(mode)
 	}

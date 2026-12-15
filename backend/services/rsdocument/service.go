@@ -777,7 +777,6 @@ func (s *service) GetDocumentDetail(ctx context.Context, userID uint, docID uint
 		CanManageVisibility: canManage,
 		InSystem:            true,
 		OpenAlexID:          strings.TrimSpace(doc.OpenAlexID),
-		ArxivID:             strings.TrimSpace(doc.ArxivID),
 		Title:               strings.TrimSpace(doc.Title),
 		Authors:             doc.Authors,
 		Abstract:            strings.TrimSpace(doc.Abstract),
@@ -880,7 +879,7 @@ func sortDocuments(
 // [CƠ CHẾ]: Lưu bài báo vào dự án (tái sử dụng research_document global)
 // 1. Kiểm tra quyền của người dùng trong dự án
 // 2. Tìm kiếm xem bài báo đã tồn tại trong bảng research_document chưa
-//    (ưu tiên theo id, DOI, OpenAlexID, ArxivID, Title)
+//    (ưu tiên theo id, DOI, OpenAlexID, Title)
 // 3. Nếu chưa có: Tạo mới bài báo trong research_document
 // 4. Kiểm tra trong reference_document xem dự án đã lưu bài này chưa
 // 5. Nếu chưa có trong dự án: Lưu liên kết vào reference_document
@@ -980,7 +979,7 @@ func (s *service) SaveReferenceToProject(
 		}
 	}
 	if doc == nil {
-		doc, err = s.repo.FindExistingDocument(ctx, openAlexID, req.DOI, req.ArxivID, req.Title)
+		doc, err = s.repo.FindExistingDocument(ctx, openAlexID, req.DOI, req.Title)
 		if err != nil {
 			return nil, false, err
 		}
@@ -1005,8 +1004,6 @@ func (s *service) SaveReferenceToProject(
 			VisibilityScope:   rsd.VisibilityPublic,
 			AllowedUserIDsRaw: nil,
 			OpenAlexID:        openAlexID,
-			SemanticScholarID: strings.TrimSpace(req.SemanticScholarID),
-			ArxivID:           strings.TrimSpace(req.ArxivID),
 			DOI:               normalizeKey(req.DOI),
 			Title:             strings.TrimSpace(req.Title),
 			Authors:           authorsJSON,
@@ -1517,7 +1514,7 @@ func (s *service) UploadPDFReference(
 
 	// 2. Nếu chưa có trong dự án này và người dùng chọn PUBLIC, có thể tái sử dụng bản ghi PUBLIC toàn cục
 	if doc == nil && visScope == rsd.VisibilityPublic {
-		doc, err = s.repo.FindExistingDocument(ctx, openAlexID, cleanDOI, "", cleanTitle)
+		doc, err = s.repo.FindExistingDocument(ctx, openAlexID, cleanDOI, cleanTitle)
 		if err != nil {
 			return nil, false, err
 		}

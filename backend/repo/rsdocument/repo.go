@@ -25,7 +25,7 @@ type Repository interface {
 	FindDocumentByID(ctx context.Context, id uint) (*rsdocumentmodel.Entity, error)
 	CanUserViewDocument(ctx context.Context, docID uint, userID uint) (bool, error)
 	CountOtherProjectReferences(ctx context.Context, docID uint, excludeProjectID uint) (int64, error)
-	FindExistingDocument(ctx context.Context, openalexID, doi, arxivID, title string) (*rsdocumentmodel.Entity, error)
+	FindExistingDocument(ctx context.Context, openalexID, doi, title string) (*rsdocumentmodel.Entity, error)
 	FindExistingProjectReferenceDocument(ctx context.Context, projectID uint, openalexID, doi, fileURL, title string) (*rsdocumentmodel.Entity, error)
 	CreateDocument(ctx context.Context, doc *rsdocumentmodel.Entity) error
 	UpdateDocumentMetadata(ctx context.Context, id uint, updates map[string]interface{}) error
@@ -545,7 +545,7 @@ func buildSQLClauseForRule(rule rsdocumentmodel.QueryRule) (string, []interface{
 func (r *repository) FindByKey(ctx context.Context, userID uint, filter rsdocumentmodel.DocumentFilter) ([]rsdocumentmodel.EntitySearchResult, error) {
 	query := r.db.WithContext(ctx).
 		Table("research_document AS rd").
-		Select("rd.id, rd.added_by, rd.source, rd.visibility_scope, rd.allowed_user_ids, rd.openalex_id, rd.arxiv_id, rd.title, rd.authors, rd.abstract, rd.publication_year, rd.venue, rd.volume, rd.issue, rd.first_page, rd.last_page, rd.publisher, rd.issn, rd.language, rd.document_type, rd.doi, rd.citation_count, rd.is_open_access, rd.oa_status, rd.open_access_url, rd.document_url, rd.file_url")
+		Select("rd.id, rd.added_by, rd.source, rd.visibility_scope, rd.allowed_user_ids, rd.openalex_id, rd.title, rd.authors, rd.abstract, rd.publication_year, rd.venue, rd.volume, rd.issue, rd.first_page, rd.last_page, rd.publisher, rd.issn, rd.language, rd.document_type, rd.doi, rd.citation_count, rd.is_open_access, rd.oa_status, rd.open_access_url, rd.document_url, rd.file_url")
 
 	scope := strings.ToLower(strings.TrimSpace(filter.Scope))
 	if scope == "project" {
@@ -699,7 +699,6 @@ func (r *repository) FindByKey(ctx context.Context, userID uint, filter rsdocume
 			CanManageVisibility: canManage,
 			InSystem:            true,
 			OpenAlexID:          strings.TrimSpace(row.OpenAlexID),
-			ArxivID:             strings.TrimSpace(row.ArxivID),
 			Title:               strings.TrimSpace(row.Title),
 			Authors:             row.Authors,
 			Abstract:            strings.TrimSpace(row.Abstract),
@@ -829,7 +828,7 @@ func (r *repository) CountOtherProjectReferences(ctx context.Context, docID uint
 	return count, err
 }
 
-func (r *repository) FindExistingDocument(ctx context.Context, openalexID, doi, arxivID, title string) (*rsdocumentmodel.Entity, error) {
+func (r *repository) FindExistingDocument(ctx context.Context, openalexID, doi, title string) (*rsdocumentmodel.Entity, error) {
 	// Chỉ tái sử dụng tài liệu phạm vi PUBLIC để tránh trộn lẫn tài liệu PDF riêng tư giữa các dự án
 	// 1. Kiểm tra theo DOI (chuẩn hóa loại bỏ prefix https://doi.org/)
 	cleanDOI := strings.ToLower(strings.TrimSpace(doi))
@@ -867,23 +866,7 @@ func (r *repository) FindExistingDocument(ctx context.Context, openalexID, doi, 
 		}
 	}
 
-	// 3. Kiểm tra theo Arxiv ID
-	cleanArxiv := strings.TrimSpace(arxivID)
-	if cleanArxiv != "" {
-		var doc rsdocumentmodel.Entity
-		err := r.db.WithContext(ctx).
-			Where("UPPER(COALESCE(visibility_scope, 'PUBLIC')) = ? AND arxiv_id = ?", rsdocumentmodel.VisibilityPublic, cleanArxiv).
-			First(&doc).Error
-		if err == nil {
-			doc.AllowedUserIDs = rsdocumentmodel.ParseAllowedUserIDs(doc.AllowedUserIDsRaw)
-			return &doc, nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, err
-		}
-	}
-
-	// 4. Kiểm tra theo tiêu đề (title)
+	// 3. Kiểm tra theo tiêu đề (title)
 	cleanTitle := strings.ToLower(strings.TrimSpace(title))
 	if cleanTitle != "" {
 		var doc rsdocumentmodel.Entity

@@ -39,10 +39,8 @@ type Entity struct {
 	ID                uint   `json:"id" gorm:"column:id;primaryKey"`
 	TemplateID        *uint  `json:"template_id" gorm:"column:template_id;index"`
 	AddedBy           *uint  `json:"added_by" gorm:"column:added_by;index"`
-	Source            string `json:"source" gorm:"column:source;size:100;index"` // Provider chính ví dụ : openalex, semantic_scholar, upload
+	Source            string `json:"source" gorm:"column:source;size:100;index"` // Provider chính ví dụ: openalex, upload
 	OpenAlexID        string `json:"openalex_id" gorm:"column:openalex_id;size:255;index"`
-	SemanticScholarID string `json:"semantic_scholar_id" gorm:"column:semantic_scholar_id;size:255;index"`
-	ArxivID           string `json:"arxiv_id" gorm:"column:arxiv_id;size:255;index"`
 	DOI               string `json:"doi" gorm:"column:doi;size:255;index"` // mã định danh vĩnh viễn
 
 	Title           string `json:"title" gorm:"column:title;size:500;not null"`

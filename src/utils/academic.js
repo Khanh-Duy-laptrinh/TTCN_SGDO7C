@@ -30,8 +30,7 @@ function generateBibtex(paper) {
   title     = {${paper.title}},
   booktitle = {${paper.venue}},
   year      = {${paper.year}}${paper.doi ? `,
-  doi       = {${paper.doi}}` : ""}${paper.arxivId ? `,
-  eprint    = {${paper.arxivId}}` : ""}
+  doi       = {${paper.doi}}` : ""}
 }`;
 }
 function filterTasks(tasks, statusFilter, keyword, taskType = "") {
@@ -235,7 +234,6 @@ function normalizeDocumentRecord(item = {}) {
     ),
     source: String(item.source || "openalex").trim(),
     openalexId: String(item.openalex_id || item.openalexId || "").trim(),
-    arxivId: String(item.arxiv_id || item.arxivId || "").trim(),
     title: String(item.title || "").trim() || "Untitled",
     authors: parseAuthorsList(item.authors),
     abstract: String(item.abstract || "").trim(),

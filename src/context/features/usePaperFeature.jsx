@@ -34,7 +34,6 @@ export const usePaperFeature = (setProjects, showToast) => {
         project_id: Number(projectId),
         research_document_id: Number(paperObj.researchDocumentId) || 0,
         openalex_id: String(paperObj.openalexId || ""),
-        arxiv_id: String(paperObj.arxivId || ""),
         doi: paperObj.doi || "",
         title: paperObj.title || "",
         authors: paperObj.authors || [],
