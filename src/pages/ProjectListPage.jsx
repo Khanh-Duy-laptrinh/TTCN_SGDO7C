@@ -52,6 +52,7 @@ const ProjectListPage = () => {
     showToast,
   } = useApp();
   const navigate = useNavigate();
+  // State lưu ID lời mời đang gửi API phản hồi để khóa nút tránh bấm đúp
   const [respondingInviteId, setRespondingInviteId] = useState(null);
 
   // Khởi tạo state từ sessionStorage nếu người dùng vừa quay lại từ trang chi tiết
@@ -68,6 +69,7 @@ const ProjectListPage = () => {
   const [currentPage, setCurrentPage] = useState(
     initialSession?.filters?.page || 1,
   );
+  // State mảng lĩnh vực, danh sách dự án hiển thị, thống kê số lượng từng trạng thái & trạng thái tải
   const [categories, setCategories] = useState([]);
   const [projectsList, setProjectsList] = useState(
     initialSession?.projects || [],
@@ -99,6 +101,7 @@ const ProjectListPage = () => {
       : null,
   );
 
+  // Hàm gọi API lấy danh sách lĩnh vực nghiên cứu dùng chung để đổ vào ô lọc
   const loadCategories = useCallback(() => {
     fetch(`${API_BASE}/api/categories`)
       .then((res) => (res.ok ? res.json() : []))
@@ -109,11 +112,13 @@ const ProjectListPage = () => {
       })
       .catch(() => {});
   }, []);
-
+  
+  // Tự động tải danh sách lĩnh vực 1 lần ngay khi trang vừa mở (mount)
   useEffect(() => {
     loadCategories();
   }, [loadCategories]);
 
+  // Gắn ngữ cảnh trang và 3 câu hỏi gợi ý sẵn cho khung Trợ lý AI
   useEffect(() => {
     setAiContext("Danh sách Dự án nghiên cứu");
     setAiScope({
@@ -140,6 +145,7 @@ const ProjectListPage = () => {
       setLoading(true);
       setError(null);
       try {
+        // Ghép các bộ lọc hiện tại (trạng thái, lĩnh vực, từ khóa, số trang) vào query string
         const params = new URLSearchParams();
         if (filterStatus !== "ALL") {
           params.append("status", filterStatus);
@@ -173,6 +179,7 @@ const ProjectListPage = () => {
             errJson.message || `Lỗi tải danh sách dự án (${res.status})`,
           );
         }
+        // Chuẩn hóa dữ liệu dự án và tách số lượng thống kê theo từng trạng thái
         const data = await res.json();
         const mappedList = (data.projects || []).map((item) => toProject(item));
         const nextStats = {
@@ -237,6 +244,13 @@ const ProjectListPage = () => {
     [filterStatus, selectedCategory, searchTerm, currentPage],
   );
 
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Chống gọi lại API thừa khi Back từ Chi tiết & Chống Race Condition
+  // - Cách hoạt động :
+  //   1. Nếu lastQueryKeyRef trùng bộ lọc hiện tại (vừa khôi phục từ sessionStorage) -> bỏ qua API.
+  //   2. Dùng AbortController: nếu user đổi bộ lọc/gõ tìm liên tục -> hủy request cũ ngay lập tức,
+  //      tránh kết quả request cũ về trễ đè ngược lên kết quả mới.
+  // --------------------------------------------------------------------------
   useEffect(() => {
     const queryKey = buildQueryKey(
       filterStatus,
@@ -267,6 +281,7 @@ const ProjectListPage = () => {
       );
   }, [loadCategories, loadProjects]);
 
+  // Sự kiện khôi phục dự án Đã ẩn (ARCHIVED) về lại Đang tiến hành (ACTIVE)
   const handleRestoreProject = async (proj) => {
     if (!window.confirm(`Khôi phục dự án "${proj.name}" về trạng thái Đang tiến hành?`)) {
       return;
@@ -315,6 +330,7 @@ const ProjectListPage = () => {
     }
   };
 
+  // Sự kiện đổi bộ lọc trạng thái / lĩnh vực / từ khóa (luôn đưa về trang 1)
   const handleStatusChange = (nextStatus) => {
     setFilterStatus(nextStatus);
     setCurrentPage(1);
@@ -342,7 +358,7 @@ const ProjectListPage = () => {
   const endIndex = Math.min(currentPage * PROJECTS_PER_PAGE, filteredCount);
   return <div className="project-list-page">
       {
-    /* Page Title & Header Actions */
+    /* Tiêu đề trang và nút tạo dự án mới */
   }
       <div className="project-list-header">
         <div>
@@ -446,7 +462,7 @@ const ProjectListPage = () => {
       <div className="project-list-filter-bar">
         <div className="project-filter-top-row">
           {
-    /* Status Tabs */
+    /* Status Tabs: bấm nút gọi handleStatusChange() -> đổi useState filterStatus -> kích hoạt useEffect gọi API & đếm số lượng từ state stats */
   }
           <div className="project-status-tabs">
             <button
@@ -487,7 +503,7 @@ const ProjectListPage = () => {
           </div>
 
           {
-    /* Search Input */
+    /* Search Input: Controlled input từ useState searchTerm; onChange gọi handleSearchChange() -> useEffect (AbortController) tải lại danh sách */
   }
           <div className="project-search-box">
             <span className="material-symbols-outlined project-search-icon">
@@ -511,6 +527,7 @@ const ProjectListPage = () => {
           <span className="project-category-label">
             Lĩnh vực:
           </span>
+          {/* Dropdown lọc lĩnh vực: đổ danh sách từ useState categories (lấy qua loadCategories); onChange đổi selectedCategory */}
           <select
     value={selectedCategory}
     onChange={(e) => handleCategoryChange(e.target.value)}
@@ -525,7 +542,7 @@ const ProjectListPage = () => {
       </div>
 
       {
-    /* Loading state */
+    /* Loading state: điều kiện && từ useState loading (ẩn ngay nếu đã khôi phục cache sessionStorage) */
   }
       {loading && <div style={{ padding: "3rem 0", textAlign: "center" }}>
           <span className="material-symbols-outlined dashboard-pulse" style={{ fontSize: "36px", color: "#5138D6" }}>
@@ -537,7 +554,7 @@ const ProjectListPage = () => {
         </div>}
 
       {
-    /* Error state */
+    /* Trạng thái báo lỗi khi tải danh sách dự án (kèm nút Thử lại) */
   }
       {!loading && error && <div style={{ padding: "2rem", textAlign: "center", background: "#fef2f2", borderRadius: "12px", border: "1px solid #fee2e2" }}>
           <span className="material-symbols-outlined" style={{ fontSize: "32px", color: "#dc2626" }}>
@@ -558,7 +575,7 @@ const ProjectListPage = () => {
         </div>}
 
       {
-    /* Projects Grid */
+    /* Lưới hiển thị các thẻ dự án: điều kiện && từ projectsList (useState 10 item/trang), mỗi thẻ tính vai trò dựa theo currentUser (useApp) */
   }
       {!loading && !error && projectsList.length > 0 && <>
           <div className="project-grid">

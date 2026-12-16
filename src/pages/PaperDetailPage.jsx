@@ -36,6 +36,7 @@ const PaperDetailPage = () => {
     sendAiMessage,
   } = useApp();
 
+  // State điều khiển tab chi tiết, chuẩn trích dẫn, dữ liệu tải từ API và trạng thái khóa quyền
   const [activeTab, setActiveTab] = useState("abstract");
   const [citationStyle, setCitationStyle] = useState("IEEE");
   const [apiPaper, setApiPaper] = useState(null);
@@ -202,8 +203,10 @@ const PaperDetailPage = () => {
       );
   }, [apiPaper?.researchDocumentId, cachedOrLocalPaper?.researchDocumentId, decodedId]);
 
+  // Ưu tiên dữ liệu mới nhất từ API, fallback cache; trả null nếu bị chặn quyền 403
   const paper = accessDenied ? null : apiPaper || cachedOrLocalPaper;
 
+  // Khởi tạo và tự động cập nhật bản tóm tắt AI khi vừa tạo Phiếu Tóm tắt
   useEffect(() => {
     if (!paper) {
       setGeneratedBrief(null);
@@ -383,16 +386,19 @@ const PaperDetailPage = () => {
     );
   }
 
+  // Sao chép chuỗi trích dẫn học thuật (IEEE / APA / BibTeX) vào clipboard
   const handleCopyCitation = (text, label) => {
     navigator.clipboard.writeText(text);
     showToast(`Đã sao chép trích dẫn chuẩn ${label} vào bộ nhớ tạm!`, "success");
   };
 
+  // Chuyển sang Tab Trích dẫn và cuộn mượt tới khung trích dẫn
   const handleOpenCitationBox = () => {
     setActiveTab("citation");
     tabsWrapperRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
+  // Mở khung Chat AI ở chế độ tóm tắt bài báo đang xem
   const handleAiSummarize = () => {
     setAiOpen(true);
     sendAiMessage(`Tóm tắt các đóng góp cốt lõi của bài báo "${paper.title}"`, {
@@ -447,6 +453,7 @@ const PaperDetailPage = () => {
             {(paper.citationCount || 0).toLocaleString("vi-VN")} lượt trích dẫn
           </span>
 
+          {/* Toán tử 3 ngôi ? : hiển thị huy hiệu Truy cập mở (Open Access) + hạng OA hoặc Tài liệu tiêu chuẩn từ biến paper */}
           {paper.openAccess ? (
             <>
               <span className="paper-openaccess-pill">
@@ -468,6 +475,7 @@ const PaperDetailPage = () => {
             </span>
           )}
 
+          {/* Điều kiện &&: hiện huy hiệu quyền xem 3 cấp nếu tài liệu ở mức Giới hạn (RESTRICTED) hoặc Nội bộ dự án (PROJECT) */}
           {paper.visibilityScope === "RESTRICTED" && (
             <span
               className="paper-openaccess-pill"
@@ -602,6 +610,7 @@ const PaperDetailPage = () => {
         <div className="paper-hero-actions-bar">
           <div className="paper-hero-btn-group">
             {(() => {
+              // Xác định bài báo đã lưu ở dự án nào chưa để đổi trạng thái nút
               const savedProjects = Array.isArray(paper.projects)
                 ? paper.projects
                 : [];
@@ -680,6 +689,7 @@ const PaperDetailPage = () => {
               </a>
             )}
 
+            {/* Nút cuộn xuống hộp Trích dẫn (IEEE / APA / BibTeX) */}
             <button
               type="button"
               onClick={handleOpenCitationBox}
@@ -710,6 +720,7 @@ const PaperDetailPage = () => {
               </span>
               <span>Hỏi đáp Tóm tắt AI</span>
             </button>
+            {/* Nút mở modal tạo và xuất Phiếu Tóm tắt Học thuật PDF A4 */}
             <button
               type="button"
               onClick={() => openPaperSummaryPdfModal(paper)}
@@ -820,6 +831,7 @@ const PaperDetailPage = () => {
                 </div>
               </div>
 
+              {/* Toán tử 3 ngôi ? : kiểm tra aiSummary (từ state generatedBrief hoặc dữ liệu lưu sẵn) để hiện 3 thẻ AI hoặc hộp CTA */}
               {aiSummary ? (
                 <div className="paper-ai-summary-grid">
                   <div className="paper-ai-card">
@@ -1125,7 +1137,7 @@ const PaperDetailPage = () => {
           </div>
         )}
 
-        {/* Tab 3: Hộp Trích dẫn 3 chuẩn (IEEE / APA 7th / BibTeX) */}
+        {/* Tab 3: Hộp Trích dẫn 3 chuẩn (đọc useState citationStyle và chuỗi đã format từ useMemo activeCitationText) */}
         {activeTab === "citation" && (
           <div className="paper-tab-pane">
             <div className="paper-citation-styles-card">
@@ -1170,6 +1182,7 @@ const PaperDetailPage = () => {
                 }
               </p>
 
+              {/* Toán tử 3 ngôi ? : hiện thẻ <pre> code nếu chọn BibTeX, hoặc khung văn bản chuẩn cho IEEE / APA 7th */}
               {citationStyle === "BIBTEX" ? (
                 <pre className="paper-bibtex-code">{activeCitationText}</pre>
               ) : (

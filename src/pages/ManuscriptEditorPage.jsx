@@ -152,6 +152,7 @@ const ManuscriptEditorPage = () => {
   const [rightPanelOpen, setRightPanelOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1100 : true,
   );
+  // State chuyển tab panel phải (tài liệu / phiên bản / tương đồng) và bộ lọc kiểm tra tương đồng
   const [rightTab, setRightTab] = useState("references"); // "references" | "versions" | "integrity"
   const [integrityChecks, setIntegrityChecks] = useState([]);
   const [selectedIntegrityCheckId, setSelectedIntegrityCheckId] = useState(null);
@@ -680,6 +681,7 @@ const ManuscriptEditorPage = () => {
           },
         );
         const data = await res.json().catch(() => ({}));
+        // Khóa lạc quan phát hiện xung đột 409 (có đồng tác giả vừa lưu trước đó) -> mở modal chọn hướng xử lý
         if (res.status === 409) {
           if (autoSaveTimerRef.current) {
             clearTimeout(autoSaveTimerRef.current);
@@ -933,6 +935,7 @@ const ManuscriptEditorPage = () => {
     activeIntegrityExcerpt,
   ]);
 
+  // Cuộn tới và tô sáng đoạn văn bản tương đồng ngay trong trang soạn thảo hoặc mục Tóm tắt
   const handleLocateIntegrityMatch = useCallback(
     (draftExcerpt) => {
       if (!draftExcerpt) return;
@@ -980,6 +983,7 @@ const ManuscriptEditorPage = () => {
     if (docStructure.pendingAiCount > 0 || conflictModalOpen) return undefined;
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
 
+    // Trì hoãn 1.5s sau khi ngừng gõ mới tự động gọi API lưu nháp lên server
     autoSaveTimerRef.current = setTimeout(() => {
       autoSaveTimerRef.current = null;
       persistVersionContentRef.current?.({ isAutoSave: true });
@@ -1258,6 +1262,7 @@ const ManuscriptEditorPage = () => {
     );
   };
 
+  // Chuyển đổi thủ công bố cục 1 cột hoặc 2 cột trên trang soạn thảo
   const handleLayoutToggle = (nextLayout) => {
     setLayoutMode(nextLayout);
     if (canEdit) markDirty();
@@ -1518,7 +1523,15 @@ const ManuscriptEditorPage = () => {
     setLinkUrlInput("");
   };
 
-  // Thực thi 1 thao tác ✓ (Accept) hoặc ✕ (Reject) lên 1 node aiSuggestion trong Transaction ProseMirror
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Duyệt Chấp nhận (✓) / Từ chối (✕) từng đoạn đề xuất AI bôi vàng (Git Merge)
+  // - Cách hoạt động :
+  //   + Accept (✓): chuyển suggestedText (kèm marker [[REF:docID]]) thành các node TipTap mới
+  //                 có giữ CitationNode thực sự thông qua buildInlineNodesFromSuggestion().
+  //   + Reject (✕): đọc originalNodesJSON (AST gốc lưu bên trong attr) để khôi phục nguyên
+  //                 vẹn cả định dạng bold/italic và trích dẫn cũ như chưa từng sửa.
+  // - Lưu ý          : Khi còn node aiSuggestion chưa duyệt, Auto-save/Export bị tạm khóa (Rule 10)
+  // --------------------------------------------------------------------------
   const applySingleSuggestionDecisionInTr = useCallback(
     (tr, schema, pos, action) => {
       const currentDoc = tr.doc;
@@ -1886,6 +1899,7 @@ const ManuscriptEditorPage = () => {
     });
   };
 
+  // Hỏi Trợ lý AI gợi ý các tài liệu trong dự án phù hợp để trích dẫn thêm
   const handleAiSuggestCitation = () => {
     setAiOpen(true);
     sendAiMessage(
@@ -1997,6 +2011,7 @@ const ManuscriptEditorPage = () => {
     return `${API_BASE}/api/projects/${projectId}/papers/${paperId}/export-latex?${params.toString()}`;
   };
 
+  // Mở modal xem trước mã nguồn LaTeX (main.tex & references.bib)
   const handleOpenLatexModal = async () => {
     if (docStructure.pendingAiCount > 0) {
       document.querySelector(".editor-ai-sug-box")?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -2022,6 +2037,7 @@ const ManuscriptEditorPage = () => {
     }
   };
 
+  // Tải về gói dự án LaTeX dạng file .zip (Overleaf-ready)
   const handleDownloadLatexZip = async () => {
     if (latexDownloading) return;
     setLatexDownloading(true);
@@ -2177,6 +2193,7 @@ const ManuscriptEditorPage = () => {
             />
           </div>
 
+          {/* Dropdown cập nhật trạng thái bản thảo */}
           <select
             value={paperStatus}
             onChange={handleStatusChange}
@@ -2208,6 +2225,7 @@ const ManuscriptEditorPage = () => {
             <span>v{activeVersionNumber}</span>
           </button>
 
+          {/* Nút lưu thủ công nội dung bản thảo hiện tại */}
           {canEdit && !printPreview ? (
             <button
               type="button"
@@ -2333,6 +2351,7 @@ const ManuscriptEditorPage = () => {
             </button>
           </div>
 
+          {/* Điều kiện &&: nút Lưu mốc phiên bản mới (chỉ hiện khi được sửa & không ở chế độ Xem bản in), bấm mở useState versionModalOpen */}
           {canEdit && !printPreview && (
             <button
               type="button"
@@ -2500,6 +2519,7 @@ const ManuscriptEditorPage = () => {
           className={`editor-outline-aside ${outlineOpen ? "open" : "collapsed"}`}
           aria-label="Cấu trúc bản thảo"
         >
+          {/* Toán tử 3 ngôi ? : dựa theo useState outlineOpen để mở rộng hoặc thu gọn cột Mục lục bên trái */}
           {outlineOpen ? (
             <div className="editor-outline-open">
               <div className="editor-outline-header">
@@ -2534,6 +2554,7 @@ const ManuscriptEditorPage = () => {
                   <span className="editor-section-text">Tóm tắt (Abstract)</span>
                 </button>
 
+                {/* Lặp mảng headings từ useState docStructure (tự cập nhật khi gõ TipTap); bấm gọi handleJumpToHeading() cuộn tới mục */}
                 {docStructure.headings.map((h) => (
                   <button
                     key={h.key}
@@ -2866,7 +2887,7 @@ const ManuscriptEditorPage = () => {
                   </CitationRuntimeContext.Provider>
                 </div>
 
-                {/* Mục Tài liệu tham khảo (References) tự động đánh số & đồng bộ */}
+                {/* Danh mục Tài liệu tham khảo cuối bài: tự đánh số từ useState docStructure.orderedDocIds & citationStyle ("IEEE" | "APA") */}
                 <ManuscriptBibliography
                   orderedDocIds={docStructure.orderedDocIds}
                   refDocMap={refDocMap}
@@ -2876,7 +2897,7 @@ const ManuscriptEditorPage = () => {
             </div>
           </div>
 
-          {/* Floating Avatar Presence Dock (1A): Đặt ở vùng lề xám quanh trang giấy, ẩn 100% khi in */}
+          {/* Floating Avatar Presence Dock: điều kiện && dùng useState presencePeers (polling 12s RAM server) & ẩn khi useState printPreview = true */}
           {presencePeers.length > 0 && !printPreview && (
             <div
               className={`editor-presence-dock ${
@@ -2885,6 +2906,7 @@ const ManuscriptEditorPage = () => {
               role="region"
               aria-label="Đồng tác giả đang mở bản thảo"
             >
+              {/* Điều kiện && từ useState presenceDockExpanded: bấm nút pill ở dưới để bật/tắt popover danh sách đồng tác giả */}
               {presenceDockExpanded && (
                 <div className="editor-presence-popover">
                   <div className="editor-presence-popover-head">
@@ -3056,6 +3078,7 @@ const ManuscriptEditorPage = () => {
           {rightPanelOpen ? (
             <div className="editor-ref-open">
               <div className="editor-ref-header">
+                {/* 3 tab panel phải: Tài liệu tham khảo / Lịch sử phiên bản / Kiểm tra tương đồng */}
                 <div className="editor-right-tabs">
                   <button
                     type="button"
@@ -3092,6 +3115,7 @@ const ManuscriptEditorPage = () => {
                 </button>
               </div>
 
+              {/* Toán tử 3 ngôi ? : chuyển đổi nội dung Panel phải theo useState rightTab ("references" | "versions" | "integrity") */}
               {rightTab === "references" ? (
                 <>
                   <div className="editor-ref-filter-wrap">

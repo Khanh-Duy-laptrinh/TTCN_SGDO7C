@@ -135,7 +135,15 @@ func (s *service) EnqueueDocumentIndex(docID uint) {
 	}()
 }
 
-// indexDocumentInternal bóc PDF Open Access (nếu có) -> fallback Abstract -> Embedding -> Qdrant
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Pipeline bóc tách PDF & lập chỉ mục Vector lên Qdrant (1 bài báo)
+// - Cách hoạt động :
+//   1. Nếu chưa có full_text: lấy PDF từ đĩa cục bộ (upload) hoặc URL Open Access (chống SSRF).
+//   2. Bóc text bằng thư viện ledongthuc/pdf; nếu rỗng/PDF ảnh scan (<= 8MB) -> tự động
+//      fallback sang Gemini Multimodal OCR (ExtractScannedPDFText) để đọc chữ trong ảnh scan.
+//   3. Cắt toàn văn hoặc Abstract bằng Sliding Window Chunking -> gọi Gemini BatchEmbedTexts
+//      -> xóa sạch vector cũ của docID trên Qdrant rồi UpsertPoints bộ vector mới.
+// --------------------------------------------------------------------------
 func (s *service) indexDocumentInternal(ctx context.Context, docID uint) (sourceLevel string, err error) {
 	if !s.gemini.IsConfigured() {
 		return "", airepo.ErrGeminiNotConfigured
@@ -912,7 +920,16 @@ func (s *service) buildPaperSummaryContext(
 	return "", nil, false, nil
 }
 
-// retrieveProjectRAGBlock truy vấn Qdrant có khóa cứng theo danh sách reference_document của projectID và quyền xem của viewerUserID
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Truy xuất ngữ cảnh Hybrid RAG Kiểu 2 (Qdrant Vector + Fallback MySQL + Lọc quyền)
+// - Cách hoạt động :
+//   1. Chỉ lấy các tài liệu dự án mà viewerUserID được phép xem (lọc bỏ RESTRICTED của người khác).
+//   2. Tự kích hoạt đồng bộ nhanh tối đa 3 tài liệu đang PENDING nếu có.
+//   3. Nhúng câu hỏi bằng Gemini -> tìm trên Qdrant CHỈ TRONG tập docIDs hợp lệ ở ngưỡng 0.34;
+//      nếu câu hỏi tổng hợp tài liệu dự án không có hit -> tự hạ ngưỡng còn 0.20.
+//   4. Nếu Qdrant chưa bật/không trả kết quả -> fallback sang đối chiếu từ khóa từ Abstract/FullText
+//      trong MySQL (dán nhãn ABSTRACT_ONLY) để Trợ lý AI luôn có ngữ cảnh chính xác.
+// --------------------------------------------------------------------------
 func (s *service) retrieveProjectRAGBlock(ctx context.Context, projectID uint, viewerUserID uint, query string, topK int) (string, []aimodel.ChatSourceRef, bool) {
 	docs, err := s.repo.GetProjectReferenceDocs(ctx, projectID, viewerUserID)
 	if err != nil || len(docs) == 0 {

@@ -26,6 +26,15 @@ func NewService(dashRepo dashrepo.Repository, userRepo userrepo.Repository) Serv
 	}
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Tải song song toàn bộ dữ liệu Dashboard bằng errgroup (Fan-out / Fan-in)
+// - Cách hoạt động :
+//   1. Khởi tạo errgroup.WithContext(ctx) và chạy đồng thời 5 goroutine độc lập:
+//      User, Summary KPI, 4 dự án gần đây, 3 bài báo gần đây, 3 công việc sắp tới.
+//   2. Chỉ cần 1 goroutine lỗi -> ctxGroup tự hủy sớm 4 goroutine còn lại thay vì chờ.
+//   3. Khởi tạo slice rỗng make(..., 0) nếu nil để Frontend không bị lỗi .map() trên null.
+// - Lưu ý          : Thời gian phản hồi xấp xỉ truy vấn chậm nhất chứ không cộng dồn 5 lần
+// --------------------------------------------------------------------------
 func (s *service) LoadDashboardData(ctx context.Context, userID uint) (*dashmodel.DashboardResponse, error) {
 	g, ctxGroup := errgroup.WithContext(ctx)
 

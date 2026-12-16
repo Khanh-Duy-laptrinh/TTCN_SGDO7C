@@ -449,6 +449,16 @@ func buildDocDedupeKey(doc rsd.EntitySearchResult) string {
 	return "title:" + normalizeTitle(doc.Title)
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Hợp nhất 2 dòng dữ liệu (MySQL nội bộ + OpenAlex) và khử trùng lặp thông minh
+// - Cách hoạt động :
+//   1. Tạo map tra cứu nhanh các bài OpenAlex theo khóa buildDocDedupeKey (ưu tiên DOI, dự phòng tiêu đề).
+//   2. Duyệt kết quả MySQL trước để GIỮ NGUYÊN bản ghi hệ thống (ID nội bộ, InSystem = true, danh sách Projects).
+//   3. Nếu bài MySQL trùng khóa với một bài trên OpenAlex -> tự động "bù" các trường MySQL đang thiếu
+//      (Abstract, CitationCount, OAStatus, FileURL PDF, Volume/Issue/FirstPage/LastPage/Publisher/ISSN...).
+//   4. Duyệt tiếp kết quả OpenAlex, bỏ qua các bài đã xuất hiện trong seen[] và nối phần còn lại vào cuối.
+// - Lưu ý          : Đảm bảo 1 bài báo không bao giờ hiện thành 2 thẻ trùng nhau trên UI /search
+// --------------------------------------------------------------------------
 func mergeDocuments(
 	dbDocuments []rsd.EntitySearchResult,
 	externalDocuments []rsd.EntitySearchResult,
@@ -472,6 +482,7 @@ func mergeDocuments(
 				continue
 			}
 			seen[k] = struct{}{}
+			// Nếu tìm thấy bản ghi tương ứng bên OpenAlex, lấy thông tin xuất bản/tóm tắt/PDF còn thiếu đắp sang MySQL
 			if ext, ok := extByKey[k]; ok {
 				if dbDoc.Abstract == "" && ext.Abstract != "" {
 					dbDoc.Abstract = ext.Abstract
@@ -515,6 +526,7 @@ func mergeDocuments(
 		results = append(results, dbDoc)
 	}
 
+	// Đổ tiếp các bài mới chỉ có trên OpenAlex (chưa từng lưu trong MySQL) vào danh sách kết quả
 	for _, extDoc := range externalDocuments {
 		k := buildDocDedupeKey(extDoc)
 		if k != "title:" {
@@ -603,6 +615,19 @@ func paginate(
 	return documents[start:end], total, page, pageSize
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Động cơ Tìm kiếm Kép Song song (MySQL + OpenAlex) kèm Hậu kiểm Boolean & Chịu lỗi
+// - Cách hoạt động :
+//   1. Chuẩn hóa scope ("all" | "system" | "project"); nếu lọc riêng 1 project -> kiểm tra thành viên.
+//   2. Phân tích Query Builder rules (AND/OR/NOT) rồi bắn 2 goroutine song song qua channel:
+//      - Luồng 1 (dbResultCh): truy vấn bảng research_document trong MySQL theo quyền visibility_scope.
+//      - Luồng 2 (externalResultCh, chỉ chạy khi scope == "all"): gọi API OpenAlex.
+//   3. Gắn danh sách dự án đang lưu (tagMap) vào các bài có sẵn trong MySQL và lọc HasPDF sau khi sanitize URL.
+//   4. Nếu OpenAlex lỗi mạng/quá tải -> KHÔNG làm sập API; chỉ gắn externalWarning và trả kết quả MySQL.
+//   5. Nếu OpenAlex có dữ liệu -> chạy hậu kiểm Boolean + Refine filter -> đổ 2 luồng vào mergeDocuments()
+//      -> sắp xếp (sortDocuments) -> gom nhóm thống kê bên phải (buildFacets) -> phân trang (paginate).
+// - Lưu ý          : Tối ưu thời gian chờ vì MySQL và OpenAlex chạy song song đồng thời
+// --------------------------------------------------------------------------
 func (s *service) SearchDocuments(ctx context.Context, userID uint, filter rsd.DocumentFilter) (*rsd.SearchDocumentsResponse, error) {
 	scope := strings.ToLower(strings.TrimSpace(filter.Scope))
 	switch scope {
@@ -634,6 +659,7 @@ func (s *service) SearchDocuments(ctx context.Context, userID uint, filter rsd.D
 		err      error
 	}
 
+	// Bắn song song Luồng 1 (truy vấn MySQL nội bộ) và Luồng 2 (gọi OpenAlex nếu scope == "all") qua buffered channel
 	dbResultCh := make(chan dbSearchResult, 1)
 	go func() {
 		documents, err := s.repo.FindByKey(ctx, userID, filter)
@@ -688,6 +714,7 @@ func (s *service) SearchDocuments(ctx context.Context, userID uint, filter rsd.D
 		}
 	}
 
+	// Chịu lỗi mềm cho luồng OpenAlex: nếu API ngoài lỗi chỉ cảnh báo nhẹ, vẫn tiếp tục trả dữ liệu MySQL
 	externalWarning := ""
 	externalDocuments := []rsd.EntitySearchResult{}
 	if scope == "all" {
@@ -695,6 +722,7 @@ func (s *service) SearchDocuments(ctx context.Context, userID uint, filter rsd.D
 			log.Printf("[SearchDocuments] Lỗi truy vấn OpenAlex: %v", externalResult.err)
 			externalWarning = "Không thể truy vấn đầy đủ nguồn OpenAlex tại thời điểm này; đang hiển thị kết quả trong hệ thống."
 		} else if externalResult.response != nil {
+			// Chuẩn hóa OpenAlex -> EntitySearchResult rồi hậu kiểm chặt lại Boolean AND/OR/NOT + Refine tại Go
 			rawExternal := convertOpenAlexResults(externalResult.response.Results)
 			for _, doc := range rawExternal {
 				if matchesBooleanRules(doc, filter.Rules) && matchesRefineFilters(doc, filter) {
@@ -704,6 +732,7 @@ func (s *service) SearchDocuments(ctx context.Context, userID uint, filter rsd.D
 		}
 	}
 
+	// Nút hội tụ: Trộn + khử trùng lặp 2 luồng MySQL và OpenAlex -> sắp xếp -> tạo Facets -> cắt trang
 	mergedDocuments := mergeDocuments(filteredDB, externalDocuments)
 	sortDocuments(mergedDocuments, filter)
 
@@ -883,6 +912,17 @@ func sortDocuments(
 // 3. Nếu chưa có: Tạo mới bài báo trong research_document
 // 4. Kiểm tra trong reference_document xem dự án đã lưu bài này chưa
 // 5. Nếu chưa có trong dự án: Lưu liên kết vào reference_document
+// --------------------------------------------------------------------------
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Lưu bài báo vào Dự án qua Cửa 3 khóa & Đẩy Worker nền AI RAG
+// - Cách hoạt động :
+//   1. Kiểm tra 3 khóa bắt buộc: Dự án tồn tại -> User là thành viên ACTIVE -> Dự án đang ACTIVE.
+//   2. Chuẩn hóa URL PDF sạch (SanitizePDFURL), tác giả JSON, DOI, OpenAlexID.
+//   3. Chống sao chép chéo tài liệu nội bộ/giới hạn của dự án khác; khử trùng tìm bài đã có trong
+//      research_document hoặc tạo mới (kèm bù metadata nếu tìm thấy DOI trên OpenAlex).
+//   4. Kiểm tra trùng trong reference_document -> tạo liên kết mới và đẩy doc.ID vào hàng đợi
+//      docIndexer.EnqueueDocumentIndex() để bóc toàn văn PDF + nhúng vector Qdrant ngầm.
+// - Lưu ý          : API phản hồi ngay cho người dùng mà không bắt chờ bóc PDF hoàn tất
 // --------------------------------------------------------------------------
 func (s *service) SaveReferenceToProject(
 	ctx context.Context,
@@ -1164,18 +1204,65 @@ func cleanUploadedFilenameTitle(filename string) string {
 	if ext != "" {
 		base = strings.TrimSuffix(base, ext)
 	}
+	base = strings.TrimSpace(airepo.SanitizeExtractedPDFText(base))
 	base = strings.NewReplacer("_", " ", "  ", " ").Replace(base)
 	return strings.TrimSpace(strings.Join(strings.Fields(base), " "))
 }
 
-// isLikelyPDFHeaderNoise lọc bỏ dòng tiêu đề tạp chí, bản quyền, URL, email hoặc số trang ở phần đầu PDF
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Phát hiện chuỗi PDF bị dính liền chữ do thiếu khoảng trắng (PDF LaTeX)
+// - Cách hoạt động : Kiểm tra các dòng >= 23 ký tự có cụm chữ cái liên tục dài bất
+//                    thường (>= 24 chữ liền không ngắt) hoặc mật độ dấu cách quá thấp
+// - Lưu ý          : Chặn lấy nhầm dòng dính chữ làm Tiêu đề/Abstract, lùi về tên tệp
+// --------------------------------------------------------------------------
+func hasBrokenPDFSpacing(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	runes := []rune(trimmed)
+	if len(runes) < 23 {
+		return false
+	}
+
+	sepCount := 0
+	maxLetterRun := 0
+	currentLetterRun := 0
+	for _, r := range runes {
+		if unicode.IsLetter(r) {
+			currentLetterRun++
+			if currentLetterRun > maxLetterRun {
+				maxLetterRun = currentLetterRun
+			}
+			continue
+		}
+		currentLetterRun = 0
+		if unicode.IsSpace(r) || r == '-' || r == '/' {
+			sepCount++
+		}
+	}
+
+	// Một từ tiếng Anh/Tiếng Việt bình thường gần như không bao giờ vượt quá 23 chữ cái liền nhau
+	if maxLetterRun >= 24 {
+		return true
+	}
+	// Tỷ lệ khoảng tách < 1 dấu cách mỗi 16 ký tự cho thấy bộ bóc PDF đã nuốt mất dấu cách
+	return sepCount*16 < len(runes)
+}
+
+// isLikelyPDFHeaderNoise lọc bỏ dòng tiêu đề tạp chí, bản quyền, URL, email, chú thích chân trang hoặc dòng dính chữ lỗi
 func isLikelyPDFHeaderNoise(line string) bool {
-	trimmed := strings.TrimSpace(line)
+	trimmed := strings.TrimSpace(airepo.SanitizeExtractedPDFText(line))
 	if trimmed == "" {
 		return true
 	}
 	runes := []rune(trimmed)
 	if len(runes) < 10 {
+		return true
+	}
+	if hasBrokenPDFSpacing(trimmed) {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "†") ||
+		strings.HasPrefix(trimmed, "‡") || strings.HasPrefix(trimmed, "§") ||
+		strings.HasPrefix(trimmed, "¶") {
 		return true
 	}
 	lower := strings.ToLower(trimmed)
@@ -1185,6 +1272,7 @@ func isLikelyPDFHeaderNoise(line string) bool {
 		"©", "doi:", "https://", "http://", "vol.", "volume ", "issue ", "pp.",
 		"proceedings of", "ieee ", "acm ", "springer", "elsevier", "wiley",
 		"author manuscript", "open access", "creative commons", "issn", "page ",
+		"work done ", "workdone", "equal contribution", "corresponding author",
 	}
 	for _, prefix := range noisePrefixes {
 		if strings.HasPrefix(lower, prefix) {
@@ -1266,12 +1354,12 @@ func extractHeuristicPDFMetadata(pagesText string) (title string, year uint16, a
 				break
 			}
 		}
-		joinedAbs := strings.TrimSpace(strings.Join(absBuf, " "))
+		joinedAbs := strings.TrimSpace(airepo.SanitizeExtractedPDFText(strings.Join(absBuf, " ")))
 		absRunes := []rune(joinedAbs)
 		if len(absRunes) > 1200 {
 			joinedAbs = strings.TrimSpace(string(absRunes[:1200])) + "..."
 		}
-		if len([]rune(joinedAbs)) >= 40 {
+		if len([]rune(joinedAbs)) >= 40 && !hasBrokenPDFSpacing(joinedAbs) {
 			abstract = joinedAbs
 		}
 		break
@@ -1284,7 +1372,7 @@ func extractHeuristicPDFMetadata(pagesText string) (title string, year uint16, a
 	}
 	var titleLines []string
 	for _, rawLine := range lines[:scanLimit] {
-		clean := strings.TrimSpace(rawLine)
+		clean := strings.TrimSpace(airepo.SanitizeExtractedPDFText(rawLine))
 		lower := strings.ToLower(clean)
 		if lower == "abstract" || lower == "tóm tắt" ||
 			strings.HasPrefix(lower, "abstract:") || strings.HasPrefix(lower, "1. introduction") ||
@@ -1316,10 +1404,14 @@ func extractHeuristicPDFMetadata(pagesText string) (title string, year uint16, a
 		}
 	}
 	if len(titleLines) > 0 {
-		title = strings.TrimSpace(strings.Join(titleLines, " "))
-		titleRunes := []rune(title)
-		if len(titleRunes) > 220 {
-			title = strings.TrimSpace(string(titleRunes[:220]))
+		title = strings.TrimSpace(airepo.SanitizeExtractedPDFText(strings.Join(titleLines, " ")))
+		if hasBrokenPDFSpacing(title) {
+			title = ""
+		} else {
+			titleRunes := []rune(title)
+			if len(titleRunes) > 220 {
+				title = strings.TrimSpace(string(titleRunes[:220]))
+			}
 		}
 	}
 	return title, year, abstract

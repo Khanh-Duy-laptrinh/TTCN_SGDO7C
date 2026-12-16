@@ -10,7 +10,7 @@ const getPasswordStrength = (pwd) => {
   let score = 0;
   if (pwd.length >= 8) score += 1;
   if (/[A-Z]/.test(pwd) && /[a-z]/.test(pwd)) score += 1;
-  if (/[0-9]/.test(pwd) || /[^A-Za-z0-9]/.test(pwd)) score += 1;
+  if (/[0-9]/.test(pwd) || /[^A-Za-z0-9]/.test(pwd)) score += 1;  // [^ ] là không phải các kí tự thuộc [] 
 
   if (pwd.length < 8 || score <= 1) {
     return { level: "weak", label: "Cần ít nhất 8 ký tự, nên thêm số hoặc chữ hoa" };
@@ -31,8 +31,9 @@ const LoginPage = () => {
   } = useApp();
   const navigate = useNavigate();
   const location = useLocation();
-  const [authMode, setAuthMode] = useState(
-    location.pathname === "/register" ? "register" : "login",
+  // State điều khiển chế độ Đăng nhập/Đăng ký, ô nhập form và lỗi hiển thị
+  const [authMode, setAuthMode] = useState( 
+    location.pathname === "/register" ? "register" : "login", // lấy tên đường dẫn sau tên miền 
   );
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -42,6 +43,8 @@ const LoginPage = () => {
   const [rememberMe, setRememberMe] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
+
+  // State điều khiển hộp thoại Quên mật khẩu 3 bước ("request" -> "verify" -> "done")
   const [forgotModalOpen, setForgotModalOpen] = useState(false);
   const [forgotStep, setForgotStep] = useState("request"); // "request" | "verify" | "done"
   const [forgotEmail, setForgotEmail] = useState("");
@@ -49,13 +52,17 @@ const LoginPage = () => {
   const [forgotBusy, setForgotBusy] = useState(false);
   const [forgotError, setForgotError] = useState("");
 
-  // Đồng bộ tab khi URL thay đổi giữa /login và /register
+  // Đồng bộ tab khi URL thay đổi giữa /login và /register 
+  // trong trường hợp bình thường thì khi bấm vào 2 nút login và register hàm handleSwitchMode sẽ chạy
+  // cái này là trường hợp không bấm vào 2 nút đó ví dụ bấm vào nút : backspace từ 1 url nào đó về trang login để nó render lại trang 
+  // nên cần useEffect ở đây 
   useEffect(() => {
     const nextMode = location.pathname === "/register" ? "register" : "login";
     setAuthMode(nextMode);
     setFormError("");
   }, [location.pathname]);
 
+  // Sự kiện bấm tab chuyển qua lại giữa Đăng nhập và Đăng ký
   const handleSwitchMode = (nextMode) => {
     setAuthMode(nextMode);
     setFormError("");
@@ -66,6 +73,7 @@ const LoginPage = () => {
 
   const passwordStrength = authMode === "register" ? getPasswordStrength(password) : null;
 
+  // mở quên mật khẩu hộp thoại  
   const openForgotDialog = () => {
     setForgotEmail(email.trim());
     setForgotOtp("");
@@ -74,6 +82,7 @@ const LoginPage = () => {
     setForgotModalOpen(true);
   };
 
+  // Sự kiện Bước 1 Quên MK: gửi yêu cầu mã OTP 6 số về email
   const handleRequestOtpSubmit = async (e) => {
     e.preventDefault();
     const clean = forgotEmail.trim();
@@ -96,6 +105,7 @@ const LoginPage = () => {
     }
   };
 
+  // Sự kiện Bước 2 Quên MK: xác minh OTP 6 số để Backend gửi email MK tạm
   const handleVerifyOtpSubmit = async (e) => {
     e.preventDefault();
     const cleanOtp = forgotOtp.replace(/\D/g, "").slice(0, 6);
@@ -117,6 +127,7 @@ const LoginPage = () => {
     }
   };
 
+  // Sự kiện submit chính: kiểm tra dữ liệu rồi gọi API Đăng ký hoặc Đăng nhập
   const handleSubmit = async (e) => {
     e.preventDefault();
     setFormError("");
@@ -130,7 +141,7 @@ const LoginPage = () => {
     setSubmitting(true);
     try {
       if (authMode === "register") {
-        const cleanName = fullName.replace(/\s+/g, " ").trim();
+        const cleanName = fullName.replace(/\s+/g, " ").trim(); // cắt khoảng trắng dư 
         if (cleanName.length < 2) {
           throw new Error("Họ và tên phải có ít nhất 2 ký tự.");
         }
@@ -215,6 +226,7 @@ const LoginPage = () => {
         </div>
       </section>
 
+      {/* giao diện chính  */}
       <main className="login-form-panel">
         <div className="login-form-spacer" />
 
@@ -232,6 +244,7 @@ const LoginPage = () => {
             </p>
           </div>
 
+          {/* Hai nút tab chuyển nhanh giữa Đăng nhập và Đăng ký (bấm gọi handleSwitchMode đổi useState authMode) */}
           <div className="login-tabs">
             <button
               type="button"
@@ -251,7 +264,9 @@ const LoginPage = () => {
             </button>
           </div>
 
+          {/* form submit đăng nhập đăng kí (onSubmit gọi handleSubmit kiểm tra input rồi gọi login/register từ useApp) */}
           <form onSubmit={handleSubmit} className="login-form">
+            {/* Điều kiện &&: chỉ hiện khung báo lỗi khi useState formError có nội dung */}
             {formError && (
               <div className="login-inline-error" role="alert">
                 <span className="material-symbols-outlined" style={{ fontSize: "16px" }}>
@@ -261,6 +276,7 @@ const LoginPage = () => {
               </div>
             )}
 
+            {/* Điều kiện &&: ô Họ và tên chỉ hiện khi useState authMode === "register" */}
             {authMode === "register" && (
               <div>
                 <label className="login-field-label" htmlFor="auth-name">
@@ -297,6 +313,7 @@ const LoginPage = () => {
                 <div className="login-input-icon">
                   <span className="material-symbols-outlined">mail</span>
                 </div>
+                {/* Controlled input: value lấy từ useState email, onChange gọi setEmail cập nhật lại UI */}
                 <input
                   id="auth-email"
                   type="email"
@@ -367,6 +384,7 @@ const LoginPage = () => {
               )}
             </div>
 
+            {/* Điều kiện &&: ô Họ và tên chỉ hiện khi useState authMode === "register" */}
             {authMode === "register" && (
               <div>
                 <label className="login-field-label" htmlFor="auth-confirm-pwd">
@@ -395,8 +413,10 @@ const LoginPage = () => {
               </div>
             )}
 
+            {/* Toán tử 3 ngôi ? : khi login hiện checkbox Ghi nhớ + Quên mật khẩu; khi register hiện Điều khoản */}
             {authMode === "login" ? (
               <div className="login-login-options">
+                {/* Checkbox điều khiển useState rememberMe (true = JWT 7 ngày, false = 24 giờ) */}
                 <label className="login-checkbox-label">
                   <input
                     type="checkbox"
@@ -406,6 +426,7 @@ const LoginPage = () => {
                   />
                   <span>Ghi nhớ đăng nhập (7 ngày)</span>
                 </label>
+                {/* Nút mở Modal quên mật khẩu: onClick gọi openForgotDialog bật useState forgotModalOpen = true */}
                 <button
                   type="button"
                   onClick={openForgotDialog}
@@ -436,6 +457,7 @@ const LoginPage = () => {
               disabled={submitting}
               className="login-submit-button"
             >
+               {/* nút submit đăng nhập  */}
               <span>
                 {submitting
                   ? authMode === "login"
@@ -455,6 +477,7 @@ const LoginPage = () => {
         <div className="login-form-spacer" />
       </main>
 
+      {/* Modal Quên mật khẩu 3 bước qua Email OTP */}
       {forgotModalOpen && (
         <div
           className="login-forgot-overlay"
@@ -500,6 +523,7 @@ const LoginPage = () => {
               </div>
             )}
 
+            {/* Điều kiện &&: khối Bước 1 Quên MK hiện khi useState forgotStep === "request", submit gọi handleRequestOtpSubmit */}
             {forgotStep === "request" && (
               <form onSubmit={handleRequestOtpSubmit} className="login-form">
                 <p className="login-forgot-body" style={{ marginBottom: 0 }}>
@@ -550,6 +574,7 @@ const LoginPage = () => {
               </form>
             )}
 
+            {/* Điều kiện &&: khối Bước 2 Quên MK hiện khi useState forgotStep === "verify", submit gọi handleVerifyOtpSubmit */}
             {forgotStep === "verify" && (
               <form onSubmit={handleVerifyOtpSubmit} className="login-form">
                 <div className="login-forgot-info-box">

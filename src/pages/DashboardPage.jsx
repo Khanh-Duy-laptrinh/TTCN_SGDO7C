@@ -37,10 +37,13 @@ const DashboardPage = () => {
     showToast,
   } = useApp();
   const navigate = useNavigate();
+  // State lưu dữ liệu tải về từ API /api/dashboard và trạng thái đang xử lý nút lời mời
   const [dashboardData, setDashboardData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [respondingInviteId, setRespondingInviteId] = useState(null);
+
+  // Gọi GET /api/dashboard (Backend dùng errgroup chạy song song 5 truy vấn)
   const fetchDashboard = async () => {
     setLoading(true);
     setError(null);
@@ -75,9 +78,12 @@ const DashboardPage = () => {
       setLoading(false);
     }
   };
+  // Tự gọi tải dữ liệu mỗi lần mở hoặc quay lại trang Dashboard
   useEffect(() => {
     fetchDashboard();
   }, []);
+
+  // chỉ chạy 1 lần mỗi khi mở dashboard
   useEffect(() => {
     setAiContext("Bảng điều khiển tổng quan (Dashboard)");
     setAiScope({
@@ -211,6 +217,8 @@ const DashboardPage = () => {
   const documents = dashboardData?.documents || [];
   const tasks = dashboardData?.tasks || [];
   const displayName = dashboardData?.user?.name || user?.name || "Nhà nghiên cứu";
+
+  // xem chi tiết của 1 bài báo 
   const handleViewPaper = (doc) => {
     const paper = toDashboardPaper(doc);
     try {
@@ -233,7 +241,7 @@ const DashboardPage = () => {
           </p>
         </div>
 
-        {/* Quick Action Buttons */}
+        {/* Các nút thao tác nhanh: onClick gọi setProjectModalOpen/openManuscriptModal (useApp Context) hoặc navigate chuyển trang */}
         <div className="dashboard-actions">
           <button
             type="button"
@@ -268,7 +276,7 @@ const DashboardPage = () => {
         </div>
       </div>
 
-      {/* KPI Metrics Grid - Đã sửa lỗi hiển thị số ảo: value={summary.total_references} không dùng fallback || 45 */}
+       {/* các mục show số lượng trên dashboard của từng thuộc tính (dữ liệu summary đọc từ state dashboardData) */}
       <div className="dashboard-kpi-grid">
         <StatCard
           title="Tổng số dự án"
@@ -317,7 +325,7 @@ const DashboardPage = () => {
         />
       </div>
 
-      {/* Lời mời tham gia dự án đang chờ phản hồi */}
+      {/* Lời mời tham gia dự án đang chờ phản hồi (render có điều kiện && từ pendingInvitations trong useApp Context, polling 15s) */}
       {pendingInvitations.length > 0 && (
         <section className="dashboard-invite-banner">
           <div className="dashboard-invite-header">
@@ -414,7 +422,7 @@ const DashboardPage = () => {
         </section>
       )}
 
-      {/* Section 1: Recent Projects */}
+      {/* Khối 1: Danh sách tối đa 4 dự án nghiên cứu gần đây (bấm để vào chi tiết) */}
       <section className="dashboard-section">
         <div className="dashboard-section-header">
           <div className="dashboard-section-title">
@@ -437,6 +445,7 @@ const DashboardPage = () => {
           </button>
         </div>
 
+        {/* Khối 1: Toán tử 3 ngôi ? : kiểm tra mảng projects (useState dashboardData) để hiện khung rỗng hoặc 4 thẻ dự án */}
         {projects.length === 0 ? (
           <div
             style={{
@@ -558,7 +567,7 @@ const DashboardPage = () => {
         )}
       </section>
 
-      {/* Section 2: Recent Academic Papers */}
+      {/* Khối 2: Tài liệu khoa học tiêu biểu gần đây (tối đa 3 bài, hỗ trợ lưu nhanh & xem chi tiết) */}
       <section className="dashboard-section">
         <div className="dashboard-section-header">
           <div className="dashboard-section-title">
@@ -618,6 +627,7 @@ const DashboardPage = () => {
           </div>
         ) : (
           <div className="dashboard-paper-list">
+            {/* Lặp .slice(0, 3).map(...) trên mảng documents từ API Dashboard để hiển thị 3 bài báo gần nhất */}
             {documents.slice(0, 3).map((doc) => (
               <div key={doc.id} className="dashboard-paper-row">
                 <div className="dashboard-paper-content">
@@ -648,6 +658,7 @@ const DashboardPage = () => {
                 </div>
 
                 <div className="dashboard-paper-actions">
+                  {/* Nút Thêm vào dự án (gọi openAddPaperModal từ useApp) & Xem chi tiết (gọi handleViewPaper lưu sessionStorage) */}
                   <button
                     type="button"
                     onClick={() => openAddPaperModal(toDashboardPaper(doc))}
@@ -672,7 +683,7 @@ const DashboardPage = () => {
         )}
       </section>
 
-      {/* Section 3: Project Tasks Overview */}
+      {/* Khối 3: Công việc dự án gần đây (Member chỉ thấy việc được giao; kèm nút Cố vấn AI) */}
       <section id="dashboard-recent-tasks" className="dashboard-section">
         <div className="dashboard-section-header">
           <div className="dashboard-section-title">
@@ -684,6 +695,7 @@ const DashboardPage = () => {
             </h2>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "0.875rem", flexWrap: "wrap" }}>
+            {/* Nút Cố vấn Deadline AI: onClick gọi setAiOpen(true) & sendAiMessage (useApp) ở chế độ TASK_ADVISOR */}
             <button
               type="button"
               onClick={() => {
@@ -759,6 +771,7 @@ const DashboardPage = () => {
                   </tr>
                 </thead>
                 <tbody className="dashboard-task-body">
+                  {/* Lặp tối đa 3 công việc gần nhất; Member chỉ nhận các task được giao từ Backend */}
                   {tasks.slice(0, 3).map((task) => {
                     const taskStatus = String(task.status || "TODO").toUpperCase();
                     const taskPriority = String(

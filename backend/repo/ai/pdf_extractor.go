@@ -13,6 +13,8 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ledongthuc/pdf"
 )
@@ -281,9 +283,31 @@ func ExtractPDFText(ctx context.Context, rawURL string) (string, error) {
 	return ExtractPDFTextFromBytes(data)
 }
 
-// cleanExtractedText gộp khoảng trắng thừa và giữ lại phân đoạn rõ ràng sau khi đọc PDF
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Loại bỏ ký tự lỗi font CMap (\uFFFD) và ký tự điều khiển sau khi bóc PDF
+// - Cách hoạt động : Lọc bỏ utf8.RuneError và control chars (trừ \n, \r, \t) trước khi
+//                    gom khoảng trắng từng dòng hoặc kiểm tra metadata để tránh dấu 
+// - Lưu ý          : Được dùng chung bởi AI PDF extractor và service bóc metadata Upload PDF
+// --------------------------------------------------------------------------
+func SanitizeExtractedPDFText(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if r == utf8.RuneError {
+			continue
+		}
+		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// cleanExtractedText lọc ký tự lỗi font, gộp khoảng trắng thừa và giữ phân đoạn rõ ràng sau khi đọc PDF
 func cleanExtractedText(raw string) string {
-	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	sanitized := SanitizeExtractedPDFText(raw)
+	lines := strings.Split(strings.ReplaceAll(sanitized, "\r\n", "\n"), "\n")
 	cleaned := make([]string, 0, len(lines))
 	for _, line := range lines {
 		fields := strings.Fields(line)

@@ -72,6 +72,7 @@ const ProjectDetailPage = () => {
   const initialProject = resolveCachedProject(location.state?.project, id);
   const initialTabParam = new URLSearchParams(location.search).get("tab");
 
+  // State quản lý tab đang mở (references | manuscripts | tasks), chi tiết dự án & trạng thái tải
   const [activeTab, setActiveTab] = useState(
     initialTabParam === "tasks" || initialTabParam === "manuscripts"
       ? initialTabParam
@@ -80,6 +81,8 @@ const ProjectDetailPage = () => {
   const [project, setProject] = useState(initialProject);
   const [loading, setLoading] = useState(!initialProject);
   const [error, setError] = useState(null);
+
+  // State bật/tắt Modal sửa dự án, Modal thành viên & dữ liệu danh sách tài liệu, bản thảo, task
   const [isEditModalOpen, setEditModalOpen] = useState(false);
   const [isMemberModalOpen, setMemberModalOpen] = useState(false);
   const [dbReferences, setDbReferences] = useState([]);
@@ -91,6 +94,7 @@ const ProjectDetailPage = () => {
   const [refSearchTerm, setRefSearchTerm] = useState("");
   const [syncingRag, setSyncingRag] = useState(false);
   const [syncingDocId, setSyncingDocId] = useState(null);
+  // State cho tính năng kéo-thả Upload PDF (tối đa 15MB) & phân quyền xem 3 cấp (PUBLIC / PROJECT / RESTRICTED)
   const [uploadPdfModalOpen, setUploadPdfModalOpen] = useState(false);
   const [uploadPdfQueue, setUploadPdfQueue] = useState([]);
   const [isPdfDragOver, setIsPdfDragOver] = useState(false);
@@ -232,6 +236,12 @@ const ProjectDetailPage = () => {
     }
   }, [location.search]);
 
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Chiến lược Cache-First + Làm mới ngầm (Stale-While-Revalidate)
+  // - Cách hoạt động : Khi vừa điều hướng từ Danh sách/Dashboard, đọc ngay bản cache của dự án
+  //                    để tắt spinner tức thì, đồng thời gọi silent=true phía sau cập nhật số liệu mới
+  // - Lưu ý          : Nếu F5 trực tiếp (chưa có cache) thì mới bật loading toàn trang
+  // --------------------------------------------------------------------------
   useEffect(() => {
     const cached = resolveCachedProject(location.state?.project, id);
     if (cached) {
@@ -412,6 +422,14 @@ const ProjectDetailPage = () => {
     setUploadPdfQueue((prev) => prev.filter((item) => item.id !== itemId));
   };
 
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Nộp tuần tự hàng đợi nhiều PDF kèm Phân quyền 3 cấp (FormData)
+  // - Cách hoạt động :
+  //   1. Duyệt từng tệp đang pending/error trong uploadPdfQueue -> đổi trạng thái "uploading" từng tệp.
+  //   2. Gửi multipart/form-data gồm file PDF, visibility_scope (PUBLIC/PROJECT/RESTRICTED) và
+  //      allowed_user_ids (nếu RESTRICTED); chỉ gửi metadata thủ công nếu tải 1 tệp và user mở form.
+  //   3. Sau khi xong ít nhất 1 tệp -> đồng bộ lại danh sách tài liệu & phát openresearch:reference-updated.
+  // --------------------------------------------------------------------------
   const handleUploadPdfSubmit = async (e) => {
     e.preventDefault();
     if (!project?.id || uploadingPdf) return;
@@ -560,6 +578,7 @@ const ProjectDetailPage = () => {
     }
   };
 
+  // Callback cập nhật ngay thẻ dự án sau khi sửa ở EditProjectModal
   const handleProjectUpdated = useCallback((updated) => {
     setProject(updated);
     syncProjectToSession(updated);
@@ -648,6 +667,7 @@ const ProjectDetailPage = () => {
     }
   }, [project, isPrimaryOwner, showToast]);
 
+  // Callback đồng bộ lại sĩ số thành viên và tải lại bảng Kanban khi có người rời/vào dự án
   const handleMemberCountChanged = useCallback((newCount) => {
     setProject((prev) => {
       if (!prev || prev.membersCount === newCount) return prev;
@@ -879,7 +899,7 @@ const ProjectDetailPage = () => {
         <span className="project-breadcrumb-current">{project.name}</span>
       </nav>
 
-      {/* Project Hero Card */}
+      {/* Thẻ Hero tổng quan dự án: mã PRJ, vai trò của bạn, % tiến độ, nút Chỉnh sửa / Tạm dừng / Ẩn */}
       <div className="project-hero-card">
         <div className="project-hero-content">
           <div className="project-hero-meta">
@@ -922,6 +942,7 @@ const ProjectDetailPage = () => {
             {project.description || "Chưa có mô tả chi tiết cho đề tài này."}
           </p>
 
+          {/* Thanh tiến độ tổng (project.progress %): nhận đồng bộ ngược từ tab Kanban qua handleTaskProgressSync */}
           <div className="project-hero-progress">
             <div className="project-hero-progress-head">
               <span>Tiến độ hoàn thành công việc</span>
@@ -939,9 +960,10 @@ const ProjectDetailPage = () => {
           </div>
         </div>
 
-        {/* Progress & Metadata Bar */}
+        {/* Progress & Metadata Bar: thống kê lấy từ useState project, dbReferences và projectPapersList; bấm thành viên/công việc để mở Modal hoặc nhảy Tab */}
         <div className="project-hero-footer">
           <div className="project-hero-stats">
+            {/* Nút mở Modal Thành viên (đổi useState isMemberModalOpen = true) */}
             <button
               type="button"
               onClick={() => setMemberModalOpen(true)}
@@ -965,7 +987,8 @@ const ProjectDetailPage = () => {
             <div className="project-hero-stat-item">
               <span className="project-hero-stat-label">Bản thảo khoa học</span>
               <span className="project-hero-stat-value">
-                {loadingPapersList ? (project.manuscriptsCount || 0) : projectPapersList.filter((m) => m.status !== "ARCHIVED").length} bản thảo
+                  {/* Toán tử 3 ngôi ? : kiểm tra useState loadingPapersList; dùng projectManuscripts (useMemo) lặp thẻ bản thảo */}
+            {loadingPapersList ? (project.manuscriptsCount || 0) : projectPapersList.filter((m) => m.status !== "ARCHIVED").length} bản thảo
               </span>
             </div>
             <button
@@ -1087,7 +1110,7 @@ const ProjectDetailPage = () => {
         </div>
       </div>
 
-      {/* Tabs Navigation  */}
+      {/* Tabs Navigation: 3 nút gọi setActiveTab (useState) để chuyển đổi giữa Tài liệu / Bản thảo / Kanban */}
       <div className="project-tabs-container">
         <div className="project-tab-nav">
           <button
@@ -1119,7 +1142,8 @@ const ProjectDetailPage = () => {
             </span>
             <span>
               Bản thảo &amp; Bài viết (
-              {loadingPapersList ? (project.manuscriptsCount || 0) : projectPapersList.filter((m) => m.status !== "ARCHIVED").length})
+                {/* Toán tử 3 ngôi ? : kiểm tra useState loadingPapersList; dùng projectManuscripts (useMemo) lặp thẻ bản thảo */}
+            {loadingPapersList ? (project.manuscriptsCount || 0) : projectPapersList.filter((m) => m.status !== "ARCHIVED").length})
             </span>
           </button>
           <button
@@ -1139,7 +1163,7 @@ const ProjectDetailPage = () => {
           </button>
         </div>
 
-        {/* Tab 1: References */}
+        {/* Tab 1: Tài liệu tham khảo (Upload PDF, phân quyền 3 cấp, Mindmap AI, Đồng bộ Qdrant RAG) */}
         {activeTab === "references" && (
           <div className="project-tab-pane">
             <div className="project-tab-pane-header">
@@ -1621,7 +1645,7 @@ const ProjectDetailPage = () => {
           </div>
         )}
 
-        {/* Tab 2: Manuscripts */}
+        {/* Tab 2: Bản thảo & Bài viết khoa học (mở trình soạn thảo TipTap hoặc xem bản đã ẩn) */}
         {activeTab === "manuscripts" && (
           <div className="project-tab-pane">
             <div className="project-tab-pane-header">
@@ -1629,6 +1653,7 @@ const ProjectDetailPage = () => {
                 <span className="project-pane-title">
                   Bản thảo khoa học của dự án
                 </span>
+                {/* Checkbox bật/tắt useState showArchivedPapers -> kích hoạt useEffect gọi lại fetchProjectPapers */}
                 <label
                   style={{
                     display: "inline-flex",
@@ -1668,6 +1693,7 @@ const ProjectDetailPage = () => {
               )}
             </div>
 
+              {/* Toán tử 3 ngôi ? : kiểm tra useState loadingPapersList; dùng projectManuscripts (useMemo) lặp thẻ bản thảo */}
             {loadingPapersList ? (
               <div className="project-pane-empty">Đang tải danh sách bản thảo...</div>
             ) : (
@@ -1800,7 +1826,7 @@ const ProjectDetailPage = () => {
           </div>
         )}
 
-        {/* Tab 3: Project Tasks Kanban */}
+        {/* Tab 3: Bảng Công việc Kanban 4 cột (ProjectTaskKanban) */}
         {activeTab === "tasks" && (
           <ProjectTaskKanban
             project={project}
@@ -1810,7 +1836,7 @@ const ProjectDetailPage = () => {
         )}
       </div>
 
-      {/* Modal Chỉnh sửa đề tài (chỉ dành cho Chủ nhiệm đề tài) */}
+      {/* Modal Chỉnh sửa đề tài: render có điều kiện && khi là Owner; đóng mở bằng useState isEditModalOpen */}
       {project && project.isOwner && (
         <EditProjectModal
           isOpen={isEditModalOpen}
@@ -1820,7 +1846,7 @@ const ProjectDetailPage = () => {
         />
       )}
 
-      {/* Modal Quản lý thành viên */}
+      {/* Modal Quản lý thành viên: đóng mở bằng useState isMemberModalOpen; callback onMemberCountChanged tự làm mới Kanban */}
       {project && (
         <ProjectMemberModal
           isOpen={isMemberModalOpen}
@@ -1830,7 +1856,7 @@ const ProjectDetailPage = () => {
         />
       )}
 
-      {/* Modal Phân quyền tài liệu 3 cấp (2A) */}
+      {/* Modal Phân quyền tài liệu 3 cấp: mở khi useState visibilityTargetDoc khác null; lưu xong gọi lại API + bắn openresearch:reference-updated */}
       {project && (
         <DocumentVisibilityModal
           isOpen={Boolean(visibilityTargetDoc)}

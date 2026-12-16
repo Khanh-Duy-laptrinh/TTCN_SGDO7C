@@ -46,7 +46,7 @@ export const useAuthFeature = (showToast) => {
     try {
       const response = await fetch(`${API_BASE}/api/auth/me`, {
         method: "GET",
-        credentials: "include",
+        credentials: "include", 
       });
       if (!response.ok) {
         clearProjectSessionCache();
@@ -73,7 +73,7 @@ export const useAuthFeature = (showToast) => {
     const response = await fetch(`${API_BASE}/api/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      credentials: "include",
+      credentials: "include", 
       body: JSON.stringify({
         email,
         password,

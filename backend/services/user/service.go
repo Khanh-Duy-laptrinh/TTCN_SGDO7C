@@ -60,6 +60,12 @@ func NewService(userRepo userrepo.Repository, roleRepo rolerepo.Repository) Serv
 	}
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Đăng ký tài khoản mới và ép vai trò mặc định Researcher chống leo thang quyền
+// - Cách hoạt động : Chuẩn hóa email/tên -> kiểm tra trùng email (409) -> băm mật khẩu bcrypt
+//                    -> tự tra ID vai trò "Researcher" từ DB thay vì tin role từ client gửi lên
+// - Lưu ý          : Trạng thái khởi tạo luôn là ACTIVE; không thể tự đăng ký thành Admin
+// --------------------------------------------------------------------------
 func (s *service) Register(ctx context.Context, req usermodel.RegisterRequest) *ServiceError {
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	cleanName := strings.Join(strings.Fields(strings.TrimSpace(req.User_name)), " ")
@@ -143,6 +149,14 @@ func (s *service) buildUserProfile(ctx context.Context, u *usermodel.User) *user
 	}
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Xác thực đăng nhập đa lớp (Mật khẩu Bcrypt + Trạng thái DB + Cấp JWT)
+// - Cách hoạt động :
+//   1. Tìm user theo email (lỗi email/sai pass đều trả chung 401 để chống dò tài khoản).
+//   2. So khớp bcrypt hash rồi kiểm tra trạng thái bắt buộc phải là ACTIVE (chặn 403 nếu khóa).
+//   3. Cấp JWT thời hạn 7 ngày (nếu bật remember_me) hoặc 24 giờ, kèm hồ sơ và cờ ép đổi MK.
+// - Lưu ý          : Không tự đặt Cookie ở tầng Service; Controller sẽ gói vào HttpOnly Cookie
+// --------------------------------------------------------------------------
 func (s *service) Login(ctx context.Context, req usermodel.LoginRequest) (string, *usermodel.UserProfileResponse, int, *ServiceError) {
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 
@@ -467,6 +481,7 @@ func (s *service) VerifyOTPAndSendTempPassword(ctx context.Context, req usermode
 		return &ServiceError{StatusCode: http.StatusBadRequest, Message: "Mã OTP không chính xác hoặc đã hết hạn"}
 	}
 
+	// Kiểm tra OTP dạng bcrypt; cộng dồn bộ đếm sai trong RAM (tối đa 5 lần -> xóa luôn OTP trong DB chống brute-force)
 	if err := bcrypt.CompareHashAndPassword([]byte(*u.ResetOTPHash), []byte(cleanOTP)); err != nil {
 		s.otpFailMu.Lock()
 		s.otpFailCount[u.Id] += 1
@@ -495,6 +510,7 @@ func (s *service) VerifyOTPAndSendTempPassword(ctx context.Context, req usermode
 		return &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể mã hóa mật khẩu tạm thời", Err: err}
 	}
 
+	// Gửi email mật khẩu tạm thành công TRƯỚC rồi mới ghi đè DB & bật cờ must_change_password = 1
 	if mailErr := configs.SendTemporaryPasswordEmail(ctx, u.Email, u.User_name, tempPwd, false); mailErr != nil {
 		return &ServiceError{
 			StatusCode: http.StatusBadGateway,

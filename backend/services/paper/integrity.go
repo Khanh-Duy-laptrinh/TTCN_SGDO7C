@@ -320,6 +320,18 @@ func extractContiguousMatches(
 	return matches
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Thuật toán lõi LOCAL_HYBRID_V2 kiểm tra tương đồng văn bản Tiếng Việt
+// - Cách hoạt động :
+//   1. Token hóa giữ nguyên dấu Tiếng Việt -> cắt thành tập cụm 5 từ liên tiếp (5-word shingle;
+//      nếu bản thảo quá ngắn < 15 từ thì dùng 3-word shingle).
+//   2. Dùng mảng overallMatched[] đánh dấu từng vị trí từ trùng trên bản thảo: một từ khớp với
+//      nhiều nguồn khác nhau CHỈ tính 1 lần vào OverallScore (tránh cộng dồn vượt 100%).
+//   3. Với từng ứng viên (bản thảo khác trong dự án / tài liệu dự án / kho hệ thống):
+//      lọc nhiễu nếu dưới ngưỡng (< 6 từ khớp hoặc < 2% khi dưới 12 từ), tính Containment % và
+//      Jaccard %, rồi đối chiếu draft.CitedDocIDs để gắn cờ Đã trích dẫn (is_cited) / Chưa trích dẫn.
+//   4. Giữ tối đa 25 nguồn trùng nhiều nhất sắp giảm dần theo độ trùng.
+// --------------------------------------------------------------------------
 func (localHybridV2Provider) Check(ctx context.Context, draft integrityDocData, candidates []paperrepo.IntegrityCandidate) (float64, papermodel.IntegrityResult, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, papermodel.IntegrityResult{}, err
@@ -701,6 +713,12 @@ func (s *service) runIntegrityCheckAsync(checkID, projectID, paperID, userID uin
 	_ = s.executeIntegrityCheckJob(ctx, checkID, projectID, paperID, userID, versionContent, scope)
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Thực thi job quét tương đồng bất đồng bộ trong Goroutine riêng (có bảo vệ timeout/panic)
+// - Cách hoạt động : Khóa trạng thái PROCESSING -> bóc văn bản & CitationNode của bản thảo
+//                    -> tải ứng viên nội bộ (tuyệt đối không gửi bản thảo ra Internet)
+//                    -> chạy localHybridV2Provider.Check() -> ghi COMPLETED hoặc FAILED.
+// --------------------------------------------------------------------------
 func (s *service) executeIntegrityCheckJob(ctx context.Context, checkID, projectID, paperID, userID uint, versionContent, scope string) error {
 	claimed, err := s.paperRepo.MarkIntegrityProcessing(ctx, checkID)
 	if err != nil || !claimed {
@@ -831,6 +849,12 @@ func (s *service) loadVisibleRefIDSet(ctx context.Context, projectID, userID uin
 	return visible
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Che giấu nguồn RESTRICTED trong báo cáo lịch sử tương đồng theo người xem
+// - Cách hoạt động : Trước khi trả lịch sử kết quả cho UI, đối chiếu visibleRefSet của user
+//                    hiện tại -> loại bỏ nguồn REFERENCE không được phép xem và tính lại số liệu
+//                    MaxSourceScore, CitedSourcesCount, UncitedSourcesCount tương ứng.
+// --------------------------------------------------------------------------
 func (s *service) maskRestrictedIntegritySources(ctx context.Context, projectID, userID uint, resp *papermodel.IntegrityCheckResponse) {
 	if resp == nil || len(resp.Result.Sources) == 0 {
 		return

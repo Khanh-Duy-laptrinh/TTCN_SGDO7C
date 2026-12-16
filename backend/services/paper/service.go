@@ -551,6 +551,15 @@ func (s *service) CreatePaper(ctx context.Context, userID uint, projectID uint, 
 	return s.GetPaperDetail(ctx, userID, projectID, newPaper.ID, initialVer.ID)
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Tải không gian soạn thảo bản thảo kèm Mặt nạ Bảo mật Tài liệu RESTRICTED
+// - Cách hoạt động :
+//   1. Xác thực thành viên ACTIVE -> nạp phiên bản đang xem (tự tạo v1 nếu chưa có).
+//   2. Tải danh mục tài liệu dự án ĐƯỢC PHÉP XEM (GetProjectReferencesForUser) và lọc PDF hợp lệ.
+//   3. Nếu trong bản thảo có CitationNode trỏ tới tài liệu RESTRICTED của đồng tác giả:
+//      vẫn giữ metadata tối thiểu kèm RestrictedMask = true (xóa trắng Abstract/FullText/FileURL)
+//      để giữ nguyên thứ tự đánh số trích dẫn [1], [2] của cả nhóm mà không lộ nội dung mật.
+// --------------------------------------------------------------------------
 func (s *service) GetPaperDetail(ctx context.Context, userID uint, projectID uint, paperID uint, versionID uint) (*papermodel.PaperDetailResponse, *ServiceError) {
 	proj, svcErr := s.requireProjectMembership(ctx, projectID, userID)
 	if svcErr != nil {
@@ -800,6 +809,16 @@ func (s *service) DeletePaper(ctx context.Context, userID uint, projectID uint, 
 	return nil
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Lưu nội dung bản nháp kèm Khóa Lạc quan (Optimistic Locking) chống ghi đè
+// - Cách hoạt động :
+//   1. Yêu cầu dự án đang ACTIVE và bản thảo chưa bị ARCHIVED.
+//   2. So khớp req.BaseRevision với dấu vân tay phiên bản hiện tại trong DB: nếu có người khác
+//      vừa lưu đè trước đó -> trả HTTP 409 Conflict để tác giả chọn Tách mốc mới hoặc Tải lại.
+//   3. Chạy parseAndNormalizeContentJSON() để tẩy aiSuggestion tạm chưa duyệt, làm sạch URL
+//      chống XSS và trích xuất lại danh sách CitationNode đồng bộ xuống bảng version_citation.
+//   4. Cập nhật nội dung + lịch sử sửa (tự gộp log auto-save cùng tác giả trong 15 phút).
+// --------------------------------------------------------------------------
 func (s *service) SaveVersionContent(ctx context.Context, userID uint, projectID uint, paperID uint, versionID uint, req papermodel.SaveVersionContentRequest) (*papermodel.VersionDetailResponse, *ServiceError) {
 	proj, svcErr := s.requireProjectMembership(ctx, projectID, userID)
 	if svcErr != nil {
@@ -865,6 +884,14 @@ func (s *service) SaveVersionContent(ctx context.Context, userID uint, projectID
 	return s.GetVersionDetail(ctx, userID, projectID, paperID, versionID)
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Đóng gói mốc phiên bản bất biến (v2, v3...) hoặc Khôi phục mốc cũ
+// - Cách hoạt động :
+//   1. Các phiên bản cũ (không phải mới nhất) luôn bị đóng băng chỉ-xem giống mô hình Git.
+//   2. Nếu client gửi Content mới -> kiểm tra chặt trích dẫn (strictCitations = true) và tạo mốc mới;
+//      nếu khôi phục từ mốc cũ (SourceVersionID) -> nhân bản nội dung mốc đó thành mốc mới nhất
+//      và tự bỏ qua các tài liệu tham khảo đã bị gỡ khỏi dự án.
+// --------------------------------------------------------------------------
 func (s *service) CreateVersionSnapshot(ctx context.Context, userID uint, projectID uint, paperID uint, req papermodel.CreateVersionSnapshotRequest) (*papermodel.PaperDetailResponse, *ServiceError) {
 	proj, svcErr := s.requireProjectMembership(ctx, projectID, userID)
 	if svcErr != nil {

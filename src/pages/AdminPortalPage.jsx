@@ -69,10 +69,12 @@ const generateStrongPassword = () => {
 // ==========================================================================
 const AdminOverviewPanel = () => {
   const navigate = useNavigate();
+  // State lưu số liệu thống kê tổng quan hệ thống
   const [overview, setOverview] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
+  // Gọi API lấy số lượng người dùng và tài nguyên dùng chung toàn nền tảng
   const loadOverview = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -95,6 +97,7 @@ const AdminOverviewPanel = () => {
     }
   }, []);
 
+  // Tự động tải thống kê tổng quan khi vừa mở trang quản trị
   useEffect(() => {
     loadOverview();
   }, [loadOverview]);
@@ -111,6 +114,7 @@ const AdminOverviewPanel = () => {
             Giám sát trạng thái tài khoản và tài nguyên dùng chung toàn nền tảng OpenResearch.
           </p>
         </div>
+        {/* Nút làm mới số liệu tổng quan */}
         <button type="button" onClick={loadOverview} className="admin-btn-secondary">
           <span className="material-symbols-outlined">refresh</span>
           <span>Làm mới</span>
@@ -126,6 +130,7 @@ const AdminOverviewPanel = () => {
         </div>
       </div>
 
+      {/* Toán tử 3 ngôi ? : kiểm tra useState loading / error trong AdminOverviewPanel trước khi vẽ 4 thẻ KPI từ useState overview */}
       {loading ? (
         <div className="admin-state-box">Đang tải số liệu tổng quan...</div>
       ) : error ? (
@@ -137,6 +142,7 @@ const AdminOverviewPanel = () => {
         </div>
       ) : (
         <>
+          {/* 4 thẻ KPI thống kê cấp hệ thống đọc từ useState overview (users & system lấy qua GET /api/admin/overview) */}
           <div className="admin-kpi-grid">
             <div className="admin-kpi-card">
               <div className="admin-kpi-head">
@@ -264,6 +270,7 @@ const AdminOverviewPanel = () => {
 // ==========================================================================
 const AdminUsersPanel = () => {
   const { user: currentUser, showToast } = useApp();
+  // State danh sách tài khoản, phân trang và bộ lọc tìm kiếm
   const [users, setUsers] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -288,6 +295,7 @@ const AdminUsersPanel = () => {
   const [resetting, setResetting] = useState(false);
   const [resetResult, setResetResult] = useState(null);
 
+  // Gọi API lấy danh sách tài khoản theo trang, từ khóa và bộ lọc trạng thái/vai trò
   const loadUsers = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -320,16 +328,19 @@ const AdminUsersPanel = () => {
     }
   }, [page, appliedSearch, statusFilter, roleFilter]);
 
+  // Tự động tải lại danh sách khi đổi trang hoặc thay đổi bộ lọc
   useEffect(() => {
     loadUsers();
   }, [loadUsers]);
 
+  // Áp dụng từ khóa tìm kiếm và đặt lại về trang 1
   const handleSearchSubmit = (e) => {
     e.preventDefault();
     setPage(1);
     setAppliedSearch(searchInput.trim());
   };
 
+  // Khóa hoặc mở khóa trạng thái tài khoản người dùng (kèm xác nhận)
   const handleStatusChange = async (targetUser, nextStatus) => {
     if (String(targetUser.status).toUpperCase() === nextStatus) return;
     const statusLabel = USER_STATUS_META[nextStatus]?.label || nextStatus;
@@ -381,6 +392,7 @@ const AdminUsersPanel = () => {
     setResetResult(null);
   };
 
+  // Cấp lại mật khẩu tạm thời (và gửi email nếu bật) để người dùng đổi khi đăng nhập lại
   const handleConfirmResetPassword = async (e) => {
     e.preventDefault();
     setResetError("");
@@ -423,6 +435,7 @@ const AdminUsersPanel = () => {
     }
   };
 
+  // Sao chép nội dung tin nhắn bàn giao mật khẩu tạm thời vào clipboard
   const handleCopyHandoverMessage = () => {
     if (!resetResult?.temporary_password) return;
     const msg = `Xin chào ${resetResult.user_name || "bạn"},\nTài khoản OpenResearch (${resetResult.email}) của bạn vừa được cấp lại mật khẩu tạm thời: ${resetResult.temporary_password}\nVui lòng đăng nhập và đặt lại mật khẩu cá nhân mới ngay ở lần đăng nhập đầu tiên.`;
@@ -459,6 +472,7 @@ const AdminUsersPanel = () => {
       </div>
 
       <div className="admin-toolbar-card">
+        {/* Form tìm kiếm tài khoản (Controlled input useState searchInput; submit gọi handleSearchSubmit() đưa page về 1) */}
         <form onSubmit={handleSearchSubmit} className="admin-search-form">
           <div className="admin-search-wrap">
             <span className="material-symbols-outlined">search</span>
@@ -475,6 +489,7 @@ const AdminUsersPanel = () => {
           </button>
         </form>
 
+        {/* 2 Dropdown lọc theo vai trò & trạng thái: onChange đặt setPage(1) + đổi useState roleFilter / statusFilter -> tự gọi loadUsers() */}
         <div className="admin-filter-group">
           <select
             value={roleFilter}
@@ -532,6 +547,7 @@ const AdminUsersPanel = () => {
                 </tr>
               </thead>
               <tbody>
+                {/* Lặp mảng useState users để vẽ từng hàng; isSelf/isTargetAdmin dùng để khóa nút tự khóa chính mình */}
                 {users.map((u) => {
                   const isSelf = String(u.id) === String(currentUser?.id);
                   const isTargetAdmin =
@@ -894,6 +910,7 @@ const createEmptySection = (index) => ({
 
 const AdminTemplatesPanel = () => {
   const { showToast } = useApp();
+  // State danh sách mẫu bài báo khoa học dùng chung trong hệ thống
   const [templates, setTemplates] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -911,6 +928,7 @@ const AdminTemplatesPanel = () => {
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
+  // Gọi API tải danh sách mẫu bài báo chuẩn (IEEE, APA, IMRaD...)
   const loadTemplates = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -990,6 +1008,7 @@ const AdminTemplatesPanel = () => {
     });
   };
 
+  // Tạo mới hoặc cập nhật cấu trúc mẫu bài báo (đề mục, bố cục, chuẩn trích dẫn)
   const handleSaveTemplate = async (e) => {
     e.preventDefault();
     setFormError("");
@@ -1047,6 +1066,7 @@ const AdminTemplatesPanel = () => {
     }
   };
 
+  // Xóa mẫu bài báo (tự động gỡ template_id để giữ nguyên bản thảo đang dùng)
   const handleDeleteTemplate = async (tpl) => {
     const usageNote =
       tpl.papers_usage_count > 0
@@ -1091,6 +1111,7 @@ const AdminTemplatesPanel = () => {
             Thiết lập cấu trúc chuẩn (IEEE, APA 7th, IMRaD...) để sinh viên và giảng viên khởi tạo bản thảo nhanh chóng.
           </p>
         </div>
+        {/* Nút mở modal tạo mẫu bài báo mới */}
         <button type="button" onClick={openCreateModal} className="admin-btn-primary">
           <span className="material-symbols-outlined">add</span>
           <span>Tạo mẫu bài báo</span>
@@ -1110,6 +1131,7 @@ const AdminTemplatesPanel = () => {
         <div className="admin-state-box">Chưa có mẫu bài báo nào.</div>
       ) : (
         <div className="admin-template-grid">
+          {/* Lặp mảng useState templates; mỗi thẻ giải mã cấu hình JSON qua parseTemplateConfig() */}
           {templates.map((tpl) => {
             const parsed = parseTemplateConfig(tpl.template_config);
             return (
@@ -1401,6 +1423,7 @@ const AdminTemplatesPanel = () => {
 // ==========================================================================
 const AdminCategoriesPanel = () => {
   const { showToast } = useApp();
+  // State danh sách danh mục lĩnh vực nghiên cứu và trạng thái modal thêm/sửa
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -1414,6 +1437,7 @@ const AdminCategoriesPanel = () => {
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
+  // Gọi API tải danh sách danh mục lĩnh vực nghiên cứu
   const loadCategories = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -1458,6 +1482,7 @@ const AdminCategoriesPanel = () => {
     setModalOpen(true);
   };
 
+  // Tạo mới hoặc cập nhật tên, mô tả danh mục lĩnh vực nghiên cứu
   const handleSaveCategory = async (e) => {
     e.preventDefault();
     setFormError("");
@@ -1501,6 +1526,7 @@ const AdminCategoriesPanel = () => {
     }
   };
 
+  // Xóa danh mục (tự động đặt category_id = NULL trên dự án liên quan, không xóa dự án)
   const handleDeleteCategory = async (cat) => {
     const usageNote =
       cat.projects_count > 0
@@ -1573,6 +1599,7 @@ const AdminCategoriesPanel = () => {
                 </tr>
               </thead>
               <tbody>
+                {/* Lặp mảng useState categories hiển thị danh mục lĩnh vực nghiên cứu dùng chung */}
                 {categories.map((cat) => (
                   <tr key={cat.id}>
                     <td>

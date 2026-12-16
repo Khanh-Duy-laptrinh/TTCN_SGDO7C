@@ -142,6 +142,7 @@ const PaperSearchPage = () => {
   const initialQ = searchParams.get("q") || "";
   const initialProjectId = searchParams.get("project_id") || "";
 
+  // State quản lý phạm vi tìm kiếm (all/system/project), bộ quy tắc Boolean, bộ lọc refine, danh sách kết quả và các bài chọn hàng loạt
   const [scope, setScope] = useState(initialScope);
   const [rules, setRules] = useState(() => [
     createRuleRow("all", "AND", initialQ),
@@ -433,6 +434,7 @@ const PaperSearchPage = () => {
     executeSearch(scope, emptyRules, cleanFilters);
   };
 
+  // Gửi form truy vấn tìm kiếm (reset về trang 1)
   const handleQuerySubmit = (e) => {
     e.preventDefault();
     const nextFilters = { ...filters, page: 1 };
@@ -472,6 +474,7 @@ const PaperSearchPage = () => {
     setFilters((prev) => ({ ...prev, [key]: value }));
   };
 
+  // Áp dụng nhanh 1 bộ lọc trên thanh công cụ hoặc Refine Panel (reset về trang 1)
   const handleApplyImmediateFilter = (patch) => {
     const nextFilters = { ...filters, ...patch, page: 1 };
     setFilters(nextFilters);
@@ -549,6 +552,7 @@ const PaperSearchPage = () => {
     executeSearch(scope, rules, nextFilters);
   };
 
+  // Chuyển trang kết quả tìm kiếm và cuộn lên đầu danh sách
   const handlePageChange = (nextPage) => {
     const nextFilters = { ...filters, page: nextPage };
     setFilters(nextFilters);
@@ -556,6 +560,7 @@ const PaperSearchPage = () => {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  // Lưu tạm thông tin bài báo vào sessionStorage và điều hướng sang trang Chi tiết & Trích dẫn
   const handleViewDetail = (paper) => {
     try {
       sessionStorage.setItem(SELECTED_PAPER_KEY, JSON.stringify(paper));
@@ -609,6 +614,7 @@ const PaperSearchPage = () => {
     }
   }, [someOnPageSelected]);
 
+  // Bật/tắt tích chọn 1 bài báo vào danh sách thao tác hàng loạt
   const handleToggleSelectPaper = (paper) => {
     const key = getPaperSelectionKey(paper);
     if (!key) return;
@@ -654,11 +660,13 @@ const PaperSearchPage = () => {
     );
   };
 
+  // Mở Modal checklist để lưu nhiều bài báo đang chọn cùng lúc vào dự án
   const handleOpenBatchSaveModal = () => {
     if (selectedPapersList.length === 0) return;
     openAddPaperModal(selectedPapersList);
   };
 
+  // Gỡ nhanh bài báo khỏi dự án đang lọc (có hộp thoại xác nhận)
   const handleRemoveFromProject = async (paper, targetProjectId) => {
     const docId = paper.researchDocumentId || Number(paper.id);
     if (!docId || !targetProjectId) return;
@@ -789,6 +797,7 @@ const PaperSearchPage = () => {
           </span>
         </div>
 
+        {/* Lặp mảng useState rules tối đa 6 dòng: dòng >= 2 hiện select toán tử AND/OR/NOT, mọi dòng có select trường & ô nhập */}
         <div className="paper-qb-rows">
           {rules.map((rule, index) => (
             <div
@@ -892,7 +901,7 @@ const PaperSearchPage = () => {
           </div>
         )}
 
-        {/* Live Boolean Formula Preview */}
+        {/* Live Boolean Formula Preview: dùng biến useMemo formulaPreview từ state rules; chỉ hiện khi đã nhập từ khóa */}
         {formulaPreview && (
           <div className="paper-formula-bar">
             <div className="paper-formula-code">
@@ -1035,6 +1044,7 @@ const PaperSearchPage = () => {
               )}
             </div>
 
+            {/* Bộ điều khiển sắp xếp & số bài/trang: onChange gọi handleApplyImmediateFilter() cập nhật useState filters & gọi lại API */}
             <div className="paper-results-sort-controls">
               <select
                 value={filters.sort_by}
@@ -1080,7 +1090,7 @@ const PaperSearchPage = () => {
             </div>
           </div>
 
-          {/* Banner cảnh báo OpenAlex & Ngữ cảnh Hồ sơ Tác giả / Tạp chí */}
+          {/* Banner cảnh báo mềm: hiện khi useState externalWarning có nội dung (API OpenAlex lỗi nhưng MySQL vẫn chạy) */}
           {externalWarning && !isLoading && (
             <div className="paper-external-warning" role="alert">
               <span
@@ -1093,6 +1103,7 @@ const PaperSearchPage = () => {
             </div>
           )}
 
+          {/* Điều kiện &&: banner ngữ cảnh khi bấm vào tên Tác giả/Tạp chí (useState filters.author_name hoặc venue) */}
           {(filters.author_name || filters.venue) && (
             <div className="paper-profile-banner">
               <div className="paper-profile-banner-copy">
@@ -1130,7 +1141,7 @@ const PaperSearchPage = () => {
             </div>
           )}
 
-          {/* Thanh thao tác hàng loạt khi tích chọn nhiều bài báo */}
+          {/* Thanh thao tác hàng loạt: điều kiện && hiện khi có >= 1 bài được tích (từ useState selectedPapersMap) */}
           {selectedPapersList.length > 0 && (
             <div
               className="paper-bulk-bar"
@@ -1441,6 +1452,7 @@ const PaperSearchPage = () => {
                               ? `Đã lưu (${firstCode} +${savedProjects.length - 1})`
                               : `Đã lưu: ${firstCode}`
                             : "Lưu vào Dự án";
+                          // Đổi nhãn nút theo số dự án đã lưu bài báo này
                           return (
                             <button
                               type="button"
@@ -1488,6 +1500,7 @@ const PaperSearchPage = () => {
                           </button>
                         )}
 
+                        {/* Nút mở trang Chi tiết & Trích dẫn bài báo */}
                         <button
                           type="button"
                           onClick={() => handleViewDetail(paper)}
@@ -1523,6 +1536,7 @@ const PaperSearchPage = () => {
                       </div>
 
                       <div style={{ display: "inline-flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+                        {/* Nút tạo Phiếu Tóm tắt Học thuật và xuất PDF A4 */}
                         <button
                           type="button"
                           onClick={() =>
@@ -1660,6 +1674,7 @@ const PaperSearchPage = () => {
             </button>
           </div>
 
+          {/* Form bộ lọc Refine bên phải (useState filters): bấm checkbox/chip gọi handleApplyImmediateFilter() về trang 1 */}
           <form onSubmit={handleRefineSubmit} className="paper-refine-body">
             {/* 1. Quyền truy cập & Toàn văn PDF */}
             <div className="paper-refine-group">

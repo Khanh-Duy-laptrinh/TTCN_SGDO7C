@@ -40,6 +40,12 @@ func (ctrl *Controller) Register(c *gin.Context) {
 	})
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Xử lý HTTP POST /api/auth/login & Đóng gói JWT vào Cookie HttpOnly
+// - Cách hoạt động : Gọi Service kiểm tra tài khoản -> gắn JWT vào cookie "auth_token" với cờ
+//                    HttpOnly=true (chặn JavaScript đọc trộm khi bị XSS) & SameSite=Lax
+// - Lưu ý          : Mọi request sau đó trình duyệt tự gửi kèm cookie nếu FE bật credentials: "include"
+// --------------------------------------------------------------------------
 func (ctrl *Controller) Login(c *gin.Context) {
 	var req usermodel.LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {

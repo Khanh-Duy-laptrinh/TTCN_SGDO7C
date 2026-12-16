@@ -254,7 +254,12 @@ export const useProjectFeature = (showToast, currentUser = null) => {
     [currentUser?.id, currentUser?.isAdmin, showToast],
   );
 
-  // Tự động nạp lời mời khi đăng nhập và tự làm mới khi chuyển tab/focus hoặc định kỳ 15s (TC-08 không cần F5)
+  // --------------------------------------------------------------------------
+  // [CƠ CHẾ]: Đồng bộ lời mời tham gia dự án tự động không cần F5 (Polling + Focus)
+  // - Cách hoạt động : Nạp ngay khi đăng nhập -> tự làm mới im lặng mỗi 15 giây (chỉ khi tab đang
+  //                    mở visible) và ngay lúc người dùng quay lại tab (focus/visibilitychange).
+  // - Lưu ý          : Kết hợp so sánh chữ ký chuỗi prevSig === nextSig ở trên để không re-render thừa
+  // --------------------------------------------------------------------------
   useEffect(() => {
     if (!currentUser?.id || currentUser?.isAdmin) {
       setPendingInvitations([]);

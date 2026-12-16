@@ -273,6 +273,15 @@ func cleanSubtaskTitles(raw []string) []string {
 	return result
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Liệt kê công việc Kanban theo Cô lập tầm nhìn & Tính tiến độ tổng dự án
+// - Cách hoạt động :
+//   1. Truyền proj.IsOwner xuống ListByProject: Chủ nhiệm (CN/ĐCN) thấy 100% task,
+//      Member thường chỉ nhìn thấy các task có tên mình trong bảng task_member.
+//   2. CountProjectProgress vẫn tính phần trăm tiến độ chung toàn dự án:
+//      floor(số DONE / tổng số task hợp lệ không tính CANCELLED * 100).
+// - Lưu ý          : Chặn lọc chéo ngay ở SQL nên Member không thể xem lén việc người khác
+// --------------------------------------------------------------------------
 func (s *service) ListTasks(ctx context.Context, userID uint, projectID uint, taskType string, priority string, includeCancelled bool) (*taskmodel.TaskListResponse, *ServiceError) {
 	proj, svcErr := s.requireProjectMembership(ctx, projectID, userID)
 	if svcErr != nil {
