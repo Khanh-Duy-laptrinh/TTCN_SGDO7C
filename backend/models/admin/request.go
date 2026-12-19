@@ -1,5 +1,15 @@
 package admin
 
+// CreateUserRequest dùng để Admin tạo mới & cấp phát tài khoản nội bộ cho giảng viên/sinh viên trường
+type CreateUserRequest struct {
+	UserName     string `json:"user_name" binding:"required,min=2,max=100"`
+	Email        string `json:"email" binding:"required,email,max=255"`
+	RoleName     string `json:"role_name" binding:"omitempty,oneof=Researcher Admin researcher admin"`
+	Password     string `json:"password" binding:"omitempty,min=8,max=128"`
+	AutoGenerate bool   `json:"auto_generate"`
+	SendEmail    *bool  `json:"send_email"`
+}
+
 // UpdateUserStatusRequest dùng để Admin khóa tạm, vô hiệu hóa hoặc kích hoạt lại tài khoản
 type UpdateUserStatusRequest struct {
 	Status string `json:"status" binding:"required,oneof=ACTIVE SUSPENDED DISABLED active suspended disabled"`

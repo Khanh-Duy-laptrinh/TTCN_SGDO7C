@@ -371,6 +371,42 @@ func SendForgotPasswordOTPEmail(ctx context.Context, toEmail string, userName st
 	return SendEmail(ctx, toEmail, subject, wrapEmailTemplate("Xác minh khôi phục mật khẩu", userName, bodyHTML), plain)
 }
 
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Gửi Email thông báo thông tin đăng nhập / mật khẩu tạm thời (dùng chung)
+// - Cách hoạt động : Định dạng hộp thông tin tài khoản (vai trò nếu có, email đăng nhập,
+//                    mật khẩu tạm) kèm cảnh báo bắt buộc đổi mật khẩu ở lần đăng nhập kế tiếp
+// - Lưu ý          : Dùng chung cho luồng Quên mật khẩu OTP, Admin cấp lại MK và Admin tạo mới tài khoản
+// --------------------------------------------------------------------------
+func sendCredentialBoxEmail(ctx context.Context, toEmail string, userName string, subject string, headerTitle string, introText string, roleLabel string, passwordLabel string, tempPassword string) error {
+	cleanRole := strings.TrimSpace(roleLabel)
+	plainRoleLine := ""
+	htmlRoleRow := ""
+	if cleanRole != "" {
+		plainRoleLine = fmt.Sprintf("Vai trò: %s\n", cleanRole)
+		htmlRoleRow = fmt.Sprintf(
+			`<div style="font-size:12px;color:#64748b;margin-bottom:6px;">Vai trò: <strong style="color:#0f172a;">%s</strong></div>`,
+			html.EscapeString(cleanRole),
+		)
+	}
+
+	plain := fmt.Sprintf(
+		"Xin chào %s,\n\n%s\n\n%sEmail đăng nhập: %s\n%s: %s\n\nVì lý do bảo mật, hệ thống sẽ yêu cầu bạn tự đổi sang mật khẩu cá nhân mới ngay sau khi đăng nhập.",
+		userName, introText, plainRoleLine, toEmail, passwordLabel, tempPassword,
+	)
+	bodyHTML := fmt.Sprintf(`
+      <p>%s</p>
+      <div style="margin:16px 0;padding:14px 18px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;">
+        %s
+        <div style="font-size:12px;color:#64748b;margin-bottom:6px;">Email đăng nhập: <strong style="color:#0f172a;">%s</strong></div>
+        <div style="font-size:12px;color:#64748b;margin-bottom:4px;">%s:</div>
+        <div style="font-family:'Courier New',monospace;font-size:20px;font-weight:800;color:#5138d6;letter-spacing:0.06em;">%s</div>
+      </div>
+      <p style="margin-bottom:0;color:#b45309;font-size:13px;font-weight:600;">Lưu ý bảo mật: Ngay khi đăng nhập bằng mật khẩu tạm trên, hệ thống sẽ bắt buộc bạn đặt mật khẩu cá nhân mới trước khi truy cập dữ liệu nghiên cứu.</p>`,
+		html.EscapeString(introText), htmlRoleRow, html.EscapeString(toEmail), html.EscapeString(passwordLabel), html.EscapeString(tempPassword),
+	)
+	return SendEmail(ctx, toEmail, subject, wrapEmailTemplate(headerTitle, userName, bodyHTML), plain)
+}
+
 // SendTemporaryPasswordEmail gửi thông báo tự động kèm mật khẩu tạm thời cho người dùng
 func SendTemporaryPasswordEmail(ctx context.Context, toEmail string, userName string, tempPassword string, initiatedByAdmin bool) error {
 	subject := "[OpenResearch] Mật khẩu tạm thời đăng nhập hệ thống"
@@ -378,21 +414,23 @@ func SendTemporaryPasswordEmail(ctx context.Context, toEmail string, userName st
 	if initiatedByAdmin {
 		reasonText = "Quản trị viên hệ thống OpenResearch vừa cấp lại mật khẩu tạm thời cho tài khoản của bạn."
 	}
-	plain := fmt.Sprintf(
-		"Xin chào %s,\n\n%s\n\nEmail đăng nhập: %s\nMật khẩu tạm thời: %s\n\nVì lý do bảo mật, hệ thống sẽ yêu cầu bạn tự đổi sang mật khẩu cá nhân mới ngay sau khi đăng nhập.",
-		userName, reasonText, toEmail, tempPassword,
-	)
-	bodyHTML := fmt.Sprintf(`
-      <p>%s</p>
-      <div style="margin:16px 0;padding:14px 18px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;">
-        <div style="font-size:12px;color:#64748b;margin-bottom:6px;">Email đăng nhập: <strong style="color:#0f172a;">%s</strong></div>
-        <div style="font-size:12px;color:#64748b;margin-bottom:4px;">Mật khẩu tạm thời hiện tại:</div>
-        <div style="font-family:'Courier New',monospace;font-size:20px;font-weight:800;color:#5138d6;letter-spacing:0.06em;">%s</div>
-      </div>
-      <p style="margin-bottom:0;color:#b45309;font-size:13px;font-weight:600;">Lưu ý bảo mật: Ngay khi đăng nhập bằng mật khẩu tạm trên, hệ thống sẽ bắt buộc bạn đặt mật khẩu cá nhân mới trước khi truy cập dữ liệu nghiên cứu.</p>`,
-		html.EscapeString(reasonText), html.EscapeString(toEmail), html.EscapeString(tempPassword),
-	)
-	return SendEmail(ctx, toEmail, subject, wrapEmailTemplate("Thông báo cấp lại mật khẩu", userName, bodyHTML), plain)
+	return sendCredentialBoxEmail(ctx, toEmail, userName, subject, "Thông báo cấp lại mật khẩu", reasonText, "", "Mật khẩu tạm thời hiện tại", tempPassword)
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Gửi Email bàn giao tài khoản nội bộ mới do Quản trị viên trường cấp phát
+// - Cách hoạt động : Gửi Email đăng nhập, vai trò được cấp và mật khẩu tạm ban đầu
+//                    qua SMTP kèm nhắc nhở đổi mật khẩu ngay lần đăng nhập đầu tiên
+// - Lưu ý          : Dùng riêng cho luồng Admin tạo mới tài khoản (thay thế tự đăng ký)
+// --------------------------------------------------------------------------
+func SendAccountProvisionedEmail(ctx context.Context, toEmail string, userName string, roleName string, tempPassword string) error {
+	subject := "[OpenResearch] Thông tin tài khoản nghiên cứu nội bộ mới"
+	roleDisplay := "Nghiên cứu viên (Researcher)"
+	if strings.EqualFold(strings.TrimSpace(roleName), "Admin") {
+		roleDisplay = "Quản trị viên Hệ thống (Admin)"
+	}
+	introText := "Quản trị viên hệ thống OpenResearch tại Trường Đại học Công nghệ Sài Gòn (STU) vừa tạo và cấp phát tài khoản truy cập nội bộ cho bạn."
+	return sendCredentialBoxEmail(ctx, toEmail, userName, subject, "Cấp phát tài khoản nội bộ STU", introText, roleDisplay, "Mật khẩu tạm thời ban đầu", tempPassword)
 }
 
 // GenerateRandomOTP6 sinh mã OTP gồm đúng 6 chữ số ngẫu nhiên an toàn mật mã

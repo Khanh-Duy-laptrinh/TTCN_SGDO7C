@@ -31,6 +31,7 @@ type ServiceError struct {
 type Service interface {
 	GetOverview(ctx context.Context) (*adminmodel.AdminOverviewResponse, *ServiceError)
 	ListUsers(ctx context.Context, search string, status string, roleName string, page int, limit int) (*adminmodel.AdminUserListResponse, *ServiceError)
+	CreateUser(ctx context.Context, req adminmodel.CreateUserRequest) (*adminmodel.CreateUserResponse, *ServiceError)
 	UpdateUserStatus(ctx context.Context, currentAdminID uint, targetUserID uint, req adminmodel.UpdateUserStatusRequest) *ServiceError
 	ResetUserPassword(ctx context.Context, currentAdminID uint, targetUserID uint, req adminmodel.ResetUserPasswordRequest) (*adminmodel.ResetUserPasswordResponse, *ServiceError)
 
@@ -134,6 +135,145 @@ func (s *service) UpdateUserStatus(ctx context.Context, currentAdminID uint, tar
 }
 
 // --------------------------------------------------------------------------
+// [CƠ CHẾ]: Sinh hoặc kiểm tra mật khẩu tạm thời và băm bcrypt (dùng chung)
+// - Cách hoạt động : Nếu bật autoGenerate hoặc mật khẩu rỗng thì tự sinh chuỗi mạnh 10 ký tự;
+//                    ngược lại kiểm tra độ dài 8..128 rồi băm bcrypt
+// - Lưu ý          : Tái sử dụng chung cho Admin tạo tài khoản mới và Admin cấp lại mật khẩu
+// --------------------------------------------------------------------------
+func generateAndHashTemporaryPassword(rawPassword string, autoGenerate bool, invalidLenMsg string) (plainPwd string, hashedPwd string, svcErr *ServiceError) {
+	effectivePwd := strings.TrimSpace(rawPassword)
+	if autoGenerate || effectivePwd == "" {
+		generated, genErr := configs.GenerateTemporaryPassword(10)
+		if genErr != nil {
+			return "", "", &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể sinh mật khẩu tạm thời ngẫu nhiên", Err: genErr}
+		}
+		effectivePwd = generated
+	} else if runeLen := len([]rune(effectivePwd)); runeLen < 8 || runeLen > 128 {
+		return "", "", &ServiceError{StatusCode: http.StatusBadRequest, Message: invalidLenMsg}
+	}
+
+	hashed, err := bcrypt.GenerateFromPassword([]byte(effectivePwd), bcrypt.DefaultCost)
+	if err != nil {
+		return "", "", &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể mã hóa mật khẩu tạm thời", Err: err}
+	}
+	return effectivePwd, string(hashed), nil
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Admin tạo mới & cấp phát tài khoản nội bộ (thay thế tự đăng ký công khai)
+// - Cách hoạt động :
+//   1. Chuẩn hóa Họ tên (2..100 rune), Email và kiểm tra trùng email (409 Conflict).
+//   2. Gán vai trò được chọn ("Researcher" mặc định hoặc "Admin"), sinh/băm mật khẩu tạm
+//      và luôn bật must_change_password = true để bắt buộc đổi MK ở lần đầu đăng nhập.
+//   3. Gửi email thông báo qua SMTP nếu bật; trả mật khẩu tạm dự phòng 1 lần nếu chưa có SMTP.
+// - Lưu ý          : Bảo vệ bởi AdminOnly; đóng hoàn toàn đường tự đăng ký công khai
+// --------------------------------------------------------------------------
+func (s *service) CreateUser(ctx context.Context, req adminmodel.CreateUserRequest) (*adminmodel.CreateUserResponse, *ServiceError) {
+	cleanName := strings.Join(strings.Fields(strings.TrimSpace(req.UserName)), " ")
+	if runeLen := len([]rune(cleanName)); runeLen < 2 || runeLen > 100 {
+		return nil, &ServiceError{StatusCode: http.StatusBadRequest, Message: "Họ và tên phải có từ 2 đến 100 ký tự"}
+	}
+
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if email == "" || !strings.Contains(email, "@") || len(email) > 255 {
+		return nil, &ServiceError{StatusCode: http.StatusBadRequest, Message: "Địa chỉ Email không hợp lệ"}
+	}
+
+	// Kiểm tra trùng Email trước khi cấp phát tài khoản mới
+	if _, findErr := s.repo.FindUserByEmail(ctx, email); findErr == nil {
+		return nil, &ServiceError{StatusCode: http.StatusConflict, Message: "Email này đã tồn tại trong hệ thống"}
+	} else if !errors.Is(findErr, gorm.ErrRecordNotFound) {
+		return nil, &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể kiểm tra Email người dùng", Err: findErr}
+	}
+
+	roleName := "Researcher"
+	if strings.EqualFold(strings.TrimSpace(req.RoleName), "Admin") {
+		roleName = "Admin"
+	}
+	roleEntity, err := s.repo.FindRoleByName(ctx, roleName)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, &ServiceError{StatusCode: http.StatusBadRequest, Message: "Không tìm thấy vai trò hệ thống hợp lệ"}
+		}
+		return nil, &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể tra cứu vai trò tài khoản", Err: err}
+	}
+
+	effectivePwd, hashedPwd, pwdErr := generateAndHashTemporaryPassword(
+		req.Password,
+		req.AutoGenerate,
+		"Mật khẩu tạm thời ban đầu phải có từ 8 đến 128 ký tự",
+	)
+	if pwdErr != nil {
+		return nil, pwdErr
+	}
+
+	newUser := usermodel.User{
+		Role_id:            roleEntity.Id,
+		User_name:          cleanName,
+		Email:              email,
+		Password_hash:      hashedPwd,
+		Status:             usermodel.StatusActive,
+		MustChangePassword: true,
+	}
+	if err := s.repo.CreateUser(ctx, &newUser); err != nil {
+		lowerErr := strings.ToLower(err.Error())
+		if errors.Is(err, gorm.ErrDuplicatedKey) || strings.Contains(lowerErr, "duplicate") || strings.Contains(lowerErr, "1062") {
+			return nil, &ServiceError{StatusCode: http.StatusConflict, Message: "Email này đã tồn tại trong hệ thống"}
+		}
+		return nil, &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể tạo tài khoản người dùng mới", Err: err}
+	}
+
+	createdDate := ""
+	if !newUser.CreatedAt.IsZero() {
+		createdDate = newUser.CreatedAt.Format("2006-01-02")
+	}
+	userItem := adminmodel.AdminUserItem{
+		ID:                 newUser.Id,
+		UserName:           newUser.User_name,
+		Email:              newUser.Email,
+		RoleID:             newUser.Role_id,
+		RoleName:           roleEntity.Name,
+		AvatarURL:          "",
+		Status:             newUser.Status,
+		MustChangePassword: true,
+		CreatedAt:          createdDate,
+	}
+
+	shouldSendEmail := req.SendEmail == nil || *req.SendEmail
+	smtpReady := configs.LoadMailerConfig().IsConfigured()
+
+	resp := &adminmodel.CreateUserResponse{
+		User:               userItem,
+		Email:              newUser.Email,
+		UserName:           newUser.User_name,
+		RoleName:           roleEntity.Name,
+		SMTPConfigured:     smtpReady,
+		MustChangePassword: true,
+	}
+
+	if shouldSendEmail && smtpReady {
+		if mailErr := configs.SendAccountProvisionedEmail(ctx, newUser.Email, newUser.User_name, roleEntity.Name, effectivePwd); mailErr == nil {
+			resp.EmailSent = true
+			resp.Message = fmt.Sprintf("Đã tạo tài khoản và gửi Email bàn giao thông tin đăng nhập tới %s!", newUser.Email)
+			return resp, nil
+		} else {
+			resp.EmailError = mailErr.Error()
+			resp.TemporaryPassword = effectivePwd
+			resp.Message = "Đã tạo tài khoản trong hệ thống, nhưng chưa gửi được Email tự động — vui lòng sao chép phiếu bàn giao dự phòng bên dưới."
+			return resp, nil
+		}
+	}
+
+	resp.TemporaryPassword = effectivePwd
+	if !smtpReady {
+		resp.Message = "Đã tạo tài khoản thành công (hệ thống chưa bật SMTP để gửi mail tự động — vui lòng dùng phiếu bàn giao bên dưới)."
+	} else {
+		resp.Message = "Đã tạo tài khoản thành công (vui lòng bàn giao mật khẩu tạm thời bên dưới cho người dùng)."
+	}
+	return resp, nil
+}
+
+// --------------------------------------------------------------------------
 // [CƠ CHẾ]: Admin cấp lại mật khẩu tạm thời + Bật bắt buộc đổi MK + Gửi Email tự động
 // - Cách hoạt động :
 //   1. Hỗ trợ tự sinh mật khẩu tạm ngẫu nhiên mạnh hoặc dùng mật khẩu Admin nhập.
@@ -158,24 +298,17 @@ func (s *service) ResetUserPassword(ctx context.Context, currentAdminID uint, ta
 		}
 	}
 
-	effectivePwd := strings.TrimSpace(req.NewPassword)
-	if req.AutoGenerate || effectivePwd == "" {
-		generated, genErr := configs.GenerateTemporaryPassword(10)
-		if genErr != nil {
-			return nil, &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể sinh mật khẩu tạm thời ngẫu nhiên", Err: genErr}
-		}
-		effectivePwd = generated
-	} else if len(effectivePwd) < 8 || len(effectivePwd) > 128 {
-		return nil, &ServiceError{StatusCode: http.StatusBadRequest, Message: "Mật khẩu cấp lại phải có từ 8 đến 128 ký tự"}
-	}
-
-	hashed, err := bcrypt.GenerateFromPassword([]byte(effectivePwd), bcrypt.DefaultCost)
-	if err != nil {
-		return nil, &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Không thể mã hóa mật khẩu mới", Err: err}
+	effectivePwd, hashedPwd, pwdErr := generateAndHashTemporaryPassword(
+		req.NewPassword,
+		req.AutoGenerate,
+		"Mật khẩu cấp lại phải có từ 8 đến 128 ký tự",
+	)
+	if pwdErr != nil {
+		return nil, pwdErr
 	}
 
 	updates := map[string]interface{}{
-		"password_hash":        string(hashed),
+		"password_hash":        hashedPwd,
 		"must_change_password": true,
 		"reset_otp_hash":       nil,
 		"reset_otp_expires_at": nil,

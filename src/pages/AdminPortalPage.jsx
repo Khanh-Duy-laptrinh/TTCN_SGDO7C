@@ -64,6 +64,207 @@ const generateStrongPassword = () => {
   return out;
 };
 
+// Tạo nội dung tin nhắn bàn giao mật khẩu tạm thời (dùng chung cho Tạo mới & Cấp lại MK)
+const buildCredentialHandoverText = (result, isNewAccount) => {
+  if (!result?.temporary_password) return "";
+  const actionLine = isNewAccount
+    ? `Tài khoản OpenResearch (${result.email}) — Vai trò: ${result.role_name || "Researcher"} vừa được Quản trị viên khởi tạo với mật khẩu tạm thời: ${result.temporary_password}`
+    : `Tài khoản OpenResearch (${result.email}) của bạn vừa được cấp lại mật khẩu tạm thời: ${result.temporary_password}`;
+  return `Xin chào ${result.user_name || "bạn"},\n${actionLine}\nVui lòng đăng nhập và đặt lại mật khẩu cá nhân mới ngay ở lần đăng nhập đầu tiên.`;
+};
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Khối chọn phương thức mật khẩu tạm & gửi Email SMTP (dùng chung)
+// - Cách hoạt động : Tái sử dụng giữa Modal Tạo tài khoản mới và Modal Cấp lại mật khẩu
+// - Lưu ý          : Đảm bảo trải nghiệm & thông báo SMTP nhất quán ở 2 luồng
+// --------------------------------------------------------------------------
+const TemporaryPasswordFields = ({
+  autoGen,
+  onToggleAutoGen,
+  password,
+  onChangePassword,
+  showPassword,
+  onToggleShowPassword,
+  sendEmail,
+  onToggleSendEmail,
+  smtpConfigured,
+  emailPreview,
+  customLabel,
+  emailDescWhenReady,
+}) => (
+  <>
+    <label className="admin-check-card">
+      <input
+        type="checkbox"
+        checked={autoGen}
+        onChange={(e) => onToggleAutoGen(e.target.checked)}
+      />
+      <div>
+        <div className="admin-check-title">
+          Hệ thống tự sinh mật khẩu tạm ngẫu nhiên an toàn (Khuyến nghị)
+        </div>
+        <div className="admin-check-desc">
+          Tự tạo chuỗi mạnh gồm chữ hoa, thường, số, ký tự đặc biệt và ép người dùng tự đổi khi đăng nhập.
+        </div>
+      </div>
+    </label>
+
+    {!autoGen && (
+      <div>
+        <div className="admin-modal-label-row">
+          <label className="modal-field-label" style={{ marginBottom: 0 }}>
+            {customLabel}
+          </label>
+          <button
+            type="button"
+            onClick={() => onChangePassword(generateStrongPassword())}
+            className="admin-inline-link"
+          >
+            Sinh mẫu
+          </button>
+        </div>
+        <div className="admin-pwd-input-wrap">
+          <input
+            type={showPassword ? "text" : "password"}
+            value={password}
+            onChange={(e) => onChangePassword(e.target.value)}
+            placeholder="Nhập mật khẩu tạm thời..."
+            className="modal-input"
+            required={!autoGen}
+          />
+          <button
+            type="button"
+            onClick={onToggleShowPassword}
+            className="admin-pwd-eye"
+            aria-label="Hiện/ẩn mật khẩu"
+          >
+            <span className="material-symbols-outlined">
+              {showPassword ? "visibility_off" : "visibility"}
+            </span>
+          </button>
+        </div>
+      </div>
+    )}
+
+    <label className="admin-check-card">
+      <input
+        type="checkbox"
+        checked={sendEmail}
+        onChange={(e) => onToggleSendEmail(e.target.checked)}
+      />
+      <div>
+        <div className="admin-check-title">
+          Tự động gửi Email thông báo đính kèm mật khẩu tạm thời
+        </div>
+        <div className="admin-check-desc">
+          {smtpConfigured
+            ? emailDescWhenReady || `Gửi thẳng tới hộp thư ${emailPreview || "người dùng"} qua SMTP đã cấu hình.`
+            : "SMTP chưa được bật trong backend/.env — hệ thống sẽ hiện phiếu bàn giao 1 lần để sao chép dự phòng."}
+        </div>
+      </div>
+    </label>
+  </>
+);
+
+// Khối hiển thị kết quả gửi email hoặc Phiếu bàn giao dự phòng 1 lần (dùng chung)
+const CredentialHandoverResult = ({
+  result,
+  isNewAccount,
+  onCopyHandover,
+  onClose,
+}) => {
+  const handoverBody = buildCredentialHandoverText(result, isNewAccount);
+  const mailSubject = isNewAccount
+    ? "[OpenResearch] Thông tin tài khoản nghiên cứu nội bộ mới"
+    : "[OpenResearch] Cấp lại mật khẩu tạm thời";
+
+  return (
+    <div className="modal-form">
+      {result.email_sent ? (
+        <div className="admin-reset-success-box">
+          <div className="admin-reset-box-head">
+            <span className="material-symbols-outlined">mark_email_read</span>
+            <strong>Đã tự động gửi Email thông báo thành công!</strong>
+          </div>
+          <p>
+            {isNewAccount
+              ? "Hệ thống đã khởi tạo tài khoản, bật yêu cầu "
+              : "Hệ thống đã tạo mật khẩu tạm thời mới, bật yêu cầu "}
+            <strong>Bắt buộc đổi mật khẩu ở lần đăng nhập đầu tiên</strong>{" "}
+            và gửi email tự động tới <strong>{result.email}</strong>.
+          </p>
+          <p className="admin-reset-subnote">
+            Quản trị viên không cần sao chép hay gửi tay — người dùng chỉ cần mở hộp thư để nhận mật khẩu tạm.
+          </p>
+        </div>
+      ) : (
+        <div className="admin-reset-fallback-wrap">
+          <div className="admin-reset-warn-box">
+            <span className="material-symbols-outlined">warning</span>
+            <div>
+              <strong>Chưa thể gửi Email tự động</strong>
+              <div className="admin-reset-warn-reason">
+                {result.email_error ||
+                  "Máy chủ chưa cấu hình biến SMTP_HOST / SMTP_USER / SMTP_PASS trong backend/.env."}
+              </div>
+            </div>
+          </div>
+
+          <div className="admin-handover-card">
+            <div className="admin-handover-label">
+              Phiếu bàn giao dự phòng (Chỉ hiển thị 1 lần)
+            </div>
+            <div className="admin-handover-row">
+              <span>Tài khoản:</span>
+              <strong>{result.email}</strong>
+            </div>
+            {isNewAccount && result.role_name && (
+              <div className="admin-handover-row">
+                <span>Vai trò:</span>
+                <strong>{result.role_name}</strong>
+              </div>
+            )}
+            <div className="admin-handover-row">
+              <span>Mật khẩu tạm thời:</span>
+              <code className="admin-handover-pwd">
+                {result.temporary_password}
+              </code>
+            </div>
+            <div className="admin-handover-actions">
+              <button
+                type="button"
+                onClick={onCopyHandover}
+                className="admin-btn-secondary"
+              >
+                <span className="material-symbols-outlined">content_copy</span>
+                <span>Sao chép tin nhắn bàn giao</span>
+              </button>
+              <a
+                href={`mailto:${encodeURIComponent(result.email)}?subject=${encodeURIComponent(mailSubject)}&body=${encodeURIComponent(handoverBody)}`}
+                className="admin-btn-secondary"
+                style={{ textDecoration: "none" }}
+              >
+                <span className="material-symbols-outlined">mail</span>
+                <span>Mở ứng dụng Email</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="modal-footer">
+        <button
+          type="button"
+          onClick={onClose}
+          className="modal-btn modal-btn-primary"
+        >
+          Hoàn tất
+        </button>
+      </div>
+    </div>
+  );
+};
+
 // ==========================================================================
 // 1. TAB TỔNG QUAN HỆ THỐNG (Chỉ hiển thị số liệu đếm ẩn danh)
 // ==========================================================================
@@ -295,6 +496,19 @@ const AdminUsersPanel = () => {
   const [resetting, setResetting] = useState(false);
   const [resetResult, setResetResult] = useState(null);
 
+  // State modal tạo & cấp phát tài khoản nội bộ mới
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [createName, setCreateName] = useState("");
+  const [createEmail, setCreateEmail] = useState("");
+  const [createRole, setCreateRole] = useState("Researcher");
+  const [createAutoGenPwd, setCreateAutoGenPwd] = useState(true);
+  const [createPwd, setCreatePwd] = useState("");
+  const [createSendEmail, setCreateSendEmail] = useState(true);
+  const [showCreatePwd, setShowCreatePwd] = useState(false);
+  const [createError, setCreateError] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [createResult, setCreateResult] = useState(null);
+
   // Gọi API lấy danh sách tài khoản theo trang, từ khóa và bộ lọc trạng thái/vai trò
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -435,10 +649,78 @@ const AdminUsersPanel = () => {
     }
   };
 
+  const openCreateModal = () => {
+    setCreateName("");
+    setCreateEmail("");
+    setCreateRole("Researcher");
+    setCreateAutoGenPwd(true);
+    setCreatePwd("");
+    setCreateSendEmail(true);
+    setShowCreatePwd(false);
+    setCreateError("");
+    setCreateResult(null);
+    setCreateModalOpen(true);
+  };
+
+  // Gửi POST /api/admin/users để tạo tài khoản nội bộ mới, ép đổi MK lần đầu & gửi email
+  const handleConfirmCreateUser = async (e) => {
+    e.preventDefault();
+    setCreateError("");
+
+    const cleanName = createName.replace(/\s+/g, " ").trim();
+    const cleanEmail = createEmail.trim().toLowerCase();
+    if (cleanName.length < 2 || cleanName.length > 100) {
+      setCreateError("Họ và tên phải có từ 2 đến 100 ký tự.");
+      return;
+    }
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      setCreateError("Vui lòng nhập địa chỉ Email hợp lệ.");
+      return;
+    }
+    if (!createAutoGenPwd && createPwd.trim().length < 8) {
+      setCreateError("Mật khẩu tạm thời ban đầu phải có tối thiểu 8 ký tự.");
+      return;
+    }
+
+    setCreating(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/users`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          user_name: cleanName,
+          email: cleanEmail,
+          role_name: createRole,
+          auto_generate: createAutoGenPwd,
+          password: createAutoGenPwd ? "" : createPwd.trim(),
+          send_email: createSendEmail,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || "Không thể tạo tài khoản mới");
+      }
+      setCreateResult(data);
+      showToast(
+        data.message || `Đã tạo tài khoản ${cleanEmail} thành công!`,
+        data.email_sent ? "success" : "info",
+      );
+      setPage(1);
+      loadUsers();
+    } catch (err) {
+      setCreateError(
+        err instanceof Error ? err.message : "Lỗi tạo tài khoản mới",
+      );
+    } finally {
+      setCreating(false);
+    }
+  };
+
   // Sao chép nội dung tin nhắn bàn giao mật khẩu tạm thời vào clipboard
-  const handleCopyHandoverMessage = () => {
-    if (!resetResult?.temporary_password) return;
-    const msg = `Xin chào ${resetResult.user_name || "bạn"},\nTài khoản OpenResearch (${resetResult.email}) của bạn vừa được cấp lại mật khẩu tạm thời: ${resetResult.temporary_password}\nVui lòng đăng nhập và đặt lại mật khẩu cá nhân mới ngay ở lần đăng nhập đầu tiên.`;
+  const handleCopyHandoverMessage = (resultObj, isNewAccount = false) => {
+    const msg = buildCredentialHandoverText(resultObj, isNewAccount);
+    if (!msg) return;
     navigator.clipboard.writeText(msg);
     showToast("Đã sao chép trọn bộ tin nhắn bàn giao!", "success");
   };
@@ -451,23 +733,33 @@ const AdminUsersPanel = () => {
         <div>
           <h1 className="admin-page-title">Quản lý Tài khoản</h1>
           <p className="admin-page-subtitle">
-            Kiểm soát trạng thái truy cập và cấp lại mật khẩu tạm thời (tự động gửi Email + ép đổi mật khẩu khi đăng nhập).
+            Tạo và cấp phát tài khoản nội bộ trường đại học, kiểm soát trạng thái truy cập và cấp lại mật khẩu tạm thời.
           </p>
         </div>
-        <div
-          className={`admin-smtp-pill ${smtpConfigured ? "is-ready" : "is-warn"}`}
-          title={
-            smtpConfigured
-              ? "Đã cấu hình SMTP trong backend/.env — có thể gửi mật khẩu tạm qua Email tự động"
-              : "Chưa cấu hình SMTP_HOST/SMTP_USER/SMTP_PASS trong backend/.env — dùng phiếu bàn giao dự phòng"
-          }
-        >
-          <span className="material-symbols-outlined" style={{ fontSize: "16px" }}>
-            {smtpConfigured ? "mark_email_read" : "mail_off"}
-          </span>
-          <span>
-            {smtpConfigured ? "SMTP Email: Đã bật" : "SMTP Email: Chưa cấu hình"}
-          </span>
+        <div className="admin-header-actions">
+          <div
+            className={`admin-smtp-pill ${smtpConfigured ? "is-ready" : "is-warn"}`}
+            title={
+              smtpConfigured
+                ? "Đã cấu hình SMTP trong backend/.env — có thể gửi thông tin tài khoản qua Email tự động"
+                : "Chưa cấu hình SMTP_HOST/SMTP_USER/SMTP_PASS trong backend/.env — dùng phiếu bàn giao dự phòng"
+            }
+          >
+            <span className="material-symbols-outlined" style={{ fontSize: "16px" }}>
+              {smtpConfigured ? "mark_email_read" : "mail_off"}
+            </span>
+            <span>
+              {smtpConfigured ? "SMTP Email: Đã bật" : "SMTP Email: Chưa cấu hình"}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="admin-btn-primary"
+          >
+            <span className="material-symbols-outlined">person_add</span>
+            <span>Tạo tài khoản mới</span>
+          </button>
         </div>
       </div>
 
@@ -676,6 +968,161 @@ const AdminUsersPanel = () => {
         </div>
       )}
 
+      {/* Modal tạo & cấp phát tài khoản nội bộ mới */}
+      {createModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="modal-overlay"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !creating) {
+              setCreateModalOpen(false);
+            }
+          }}
+        >
+          <div className="modal-card modal-card-md">
+            <div className="modal-header">
+              <div className="modal-header-copy">
+                <div className="modal-header-icon">
+                  <span className="material-symbols-outlined modal-header-icon-symbol">
+                    person_add
+                  </span>
+                </div>
+                <div>
+                  <h3 className="modal-title">Tạo &amp; Cấp phát tài khoản mới</h3>
+                  <p className="modal-subtitle">
+                    Cấp tài khoản nội bộ cho Giảng viên / Sinh viên STU (tự động yêu cầu đổi mật khẩu lần đầu).
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={creating}
+                onClick={() => setCreateModalOpen(false)}
+                className="modal-close"
+              >
+                <span className="material-symbols-outlined modal-close-symbol">
+                  close
+                </span>
+              </button>
+            </div>
+
+            <div className="modal-body">
+              {createResult ? (
+                <CredentialHandoverResult
+                  result={createResult}
+                  isNewAccount
+                  onCopyHandover={() => handleCopyHandoverMessage(createResult, true)}
+                  onClose={() => setCreateModalOpen(false)}
+                />
+              ) : (
+                <form onSubmit={handleConfirmCreateUser} className="modal-form">
+                  {createError && <div className="modal-error">{createError}</div>}
+
+                  <div>
+                    <label className="modal-field-label" htmlFor="admin-create-name">
+                      Họ và tên <span style={{ color: "#dc2626" }}>*</span>
+                    </label>
+                    <input
+                      id="admin-create-name"
+                      type="text"
+                      value={createName}
+                      onChange={(e) => {
+                        setCreateName(e.target.value);
+                        if (createError) setCreateError("");
+                      }}
+                      minLength={2}
+                      maxLength={100}
+                      required
+                      placeholder="VD: ThS. Nguyễn Văn A"
+                      className="modal-input"
+                    />
+                  </div>
+
+                  <div className="admin-form-two-cols">
+                    <div>
+                      <label className="modal-field-label" htmlFor="admin-create-email">
+                        Email học thuật <span style={{ color: "#dc2626" }}>*</span>
+                      </label>
+                      <input
+                        id="admin-create-email"
+                        type="email"
+                        value={createEmail}
+                        onChange={(e) => {
+                          setCreateEmail(e.target.value);
+                          if (createError) setCreateError("");
+                        }}
+                        required
+                        placeholder="ví dụ: sv@stu.edu.vn"
+                        className="modal-input"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="modal-field-label" htmlFor="admin-create-role">
+                        Vai trò hệ thống
+                      </label>
+                      <select
+                        id="admin-create-role"
+                        value={createRole}
+                        onChange={(e) => setCreateRole(e.target.value)}
+                        className="modal-input"
+                      >
+                        <option value="Researcher">Researcher (Sinh viên / Giảng viên)</option>
+                        <option value="Admin">Admin (Quản trị viên)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <TemporaryPasswordFields
+                    autoGen={createAutoGenPwd}
+                    onToggleAutoGen={(checked) => {
+                      setCreateAutoGenPwd(checked);
+                      if (createError) setCreateError("");
+                    }}
+                    password={createPwd}
+                    onChangePassword={(val) => {
+                      setCreatePwd(val);
+                      if (createError) setCreateError("");
+                    }}
+                    showPassword={showCreatePwd}
+                    onToggleShowPassword={() => setShowCreatePwd((v) => !v)}
+                    sendEmail={createSendEmail}
+                    onToggleSendEmail={setCreateSendEmail}
+                    smtpConfigured={smtpConfigured}
+                    emailPreview={createEmail.trim()}
+                    customLabel="Mật khẩu tạm thời ban đầu (tối thiểu 8 ký tự)"
+                    emailDescWhenReady={`Gửi thẳng thông tin đăng nhập tới ${createEmail.trim() || "email người dùng"} qua SMTP đã cấu hình.`}
+                  />
+
+                  <div className="modal-footer">
+                    <button
+                      type="button"
+                      disabled={creating}
+                      onClick={() => setCreateModalOpen(false)}
+                      className="modal-btn modal-btn-secondary"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={creating}
+                      className="modal-btn modal-btn-primary"
+                    >
+                      {creating
+                        ? "Đang tạo tài khoản..."
+                        : createSendEmail && smtpConfigured
+                          ? "Tạo & Gửi Email"
+                          : "Tạo tài khoản"}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal cấp lại mật khẩu người dùng */}
       {resetTarget && (
         <div
@@ -714,159 +1161,33 @@ const AdminUsersPanel = () => {
 
             <div className="modal-body">
               {resetResult ? (
-                <div className="modal-form">
-                  {resetResult.email_sent ? (
-                    <div className="admin-reset-success-box">
-                      <div className="admin-reset-box-head">
-                        <span className="material-symbols-outlined">mark_email_read</span>
-                        <strong>Đã tự động gửi Email thông báo thành công!</strong>
-                      </div>
-                      <p>
-                        Hệ thống đã tạo mật khẩu tạm thời mới, bật yêu cầu{" "}
-                        <strong>Bắt buộc đổi mật khẩu ở lần đăng nhập kế tiếp</strong>{" "}
-                        và gửi email tự động tới{" "}
-                        <strong>{resetResult.email}</strong>.
-                      </p>
-                      <p className="admin-reset-subnote">
-                        Quản trị viên không cần sao chép hay gửi tay — người dùng chỉ cần mở hộp thư để nhận mật khẩu tạm.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="admin-reset-fallback-wrap">
-                      <div className="admin-reset-warn-box">
-                        <span className="material-symbols-outlined">warning</span>
-                        <div>
-                          <strong>Chưa thể gửi Email tự động</strong>
-                          <div className="admin-reset-warn-reason">
-                            {resetResult.email_error ||
-                              "Máy chủ chưa cấu hình biến SMTP_HOST / SMTP_USER / SMTP_PASS trong backend/.env."}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="admin-handover-card">
-                        <div className="admin-handover-label">
-                          Phiếu bàn giao dự phòng (Chỉ hiển thị 1 lần)
-                        </div>
-                        <div className="admin-handover-row">
-                          <span>Tài khoản:</span>
-                          <strong>{resetResult.email}</strong>
-                        </div>
-                        <div className="admin-handover-row">
-                          <span>Mật khẩu tạm thời:</span>
-                          <code className="admin-handover-pwd">
-                            {resetResult.temporary_password}
-                          </code>
-                        </div>
-                        <div className="admin-handover-actions">
-                          <button
-                            type="button"
-                            onClick={handleCopyHandoverMessage}
-                            className="admin-btn-secondary"
-                          >
-                            <span className="material-symbols-outlined">content_copy</span>
-                            <span>Sao chép tin nhắn bàn giao</span>
-                          </button>
-                          <a
-                            href={`mailto:${encodeURIComponent(resetResult.email)}?subject=${encodeURIComponent("[OpenResearch] Cấp lại mật khẩu tạm thời")}&body=${encodeURIComponent(`Xin chào ${resetResult.user_name || "bạn"},\nTài khoản OpenResearch (${resetResult.email}) của bạn vừa được cấp lại mật khẩu tạm thời: ${resetResult.temporary_password}\nVui lòng đăng nhập và đặt lại mật khẩu cá nhân mới ngay ở lần đăng nhập đầu tiên.`)}`}
-                            className="admin-btn-secondary"
-                            style={{ textDecoration: "none" }}
-                          >
-                            <span className="material-symbols-outlined">mail</span>
-                            <span>Mở ứng dụng Email</span>
-                          </a>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="modal-footer">
-                    <button
-                      type="button"
-                      onClick={() => setResetTarget(null)}
-                      className="modal-btn modal-btn-primary"
-                    >
-                      Hoàn tất
-                    </button>
-                  </div>
-                </div>
+                <CredentialHandoverResult
+                  result={resetResult}
+                  isNewAccount={false}
+                  onCopyHandover={() => handleCopyHandoverMessage(resetResult, false)}
+                  onClose={() => setResetTarget(null)}
+                />
               ) : (
                 <form onSubmit={handleConfirmResetPassword} className="modal-form">
                   {resetError && <div className="modal-error">{resetError}</div>}
 
-                  <label className="admin-check-card">
-                    <input
-                      type="checkbox"
-                      checked={autoGenPwd}
-                      onChange={(e) => {
-                        setAutoGenPwd(e.target.checked);
-                        if (resetError) setResetError("");
-                      }}
-                    />
-                    <div>
-                      <div className="admin-check-title">
-                        Hệ thống tự sinh mật khẩu tạm ngẫu nhiên an toàn (Khuyến nghị)
-                      </div>
-                      <div className="admin-check-desc">
-                        Tự tạo chuỗi mạnh gồm chữ hoa, thường, số, ký tự đặc biệt và ép người dùng tự đổi khi đăng nhập.
-                      </div>
-                    </div>
-                  </label>
-
-                  {!autoGenPwd && (
-                    <div>
-                      <div className="admin-modal-label-row">
-                        <label className="modal-field-label" style={{ marginBottom: 0 }}>
-                          Mật khẩu tạm thời tùy chỉnh (tối thiểu 8 ký tự)
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => setResetPwd(generateStrongPassword())}
-                          className="admin-inline-link"
-                        >
-                          Sinh mẫu
-                        </button>
-                      </div>
-                      <div className="admin-pwd-input-wrap">
-                        <input
-                          type={showResetPwd ? "text" : "password"}
-                          value={resetPwd}
-                          onChange={(e) => setResetPwd(e.target.value)}
-                          placeholder="Nhập mật khẩu tạm thời..."
-                          className="modal-input"
-                          required={!autoGenPwd}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowResetPwd((v) => !v)}
-                          className="admin-pwd-eye"
-                          aria-label="Hiện/ẩn mật khẩu"
-                        >
-                          <span className="material-symbols-outlined">
-                            {showResetPwd ? "visibility_off" : "visibility"}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <label className="admin-check-card">
-                    <input
-                      type="checkbox"
-                      checked={sendEmailOpt}
-                      onChange={(e) => setSendEmailOpt(e.target.checked)}
-                    />
-                    <div>
-                      <div className="admin-check-title">
-                        Tự động gửi Email thông báo đính kèm mật khẩu tạm thời
-                      </div>
-                      <div className="admin-check-desc">
-                        {smtpConfigured
-                          ? `Gửi thẳng tới hộp thư ${resetTarget.email} qua SMTP đã cấu hình.`
-                          : "SMTP chưa được bật trong backend/.env — hệ thống sẽ hiện phiếu bàn giao 1 lần để sao chép dự phòng."}
-                      </div>
-                    </div>
-                  </label>
+                  <TemporaryPasswordFields
+                    autoGen={autoGenPwd}
+                    onToggleAutoGen={(checked) => {
+                      setAutoGenPwd(checked);
+                      if (resetError) setResetError("");
+                    }}
+                    password={resetPwd}
+                    onChangePassword={setResetPwd}
+                    showPassword={showResetPwd}
+                    onToggleShowPassword={() => setShowResetPwd((v) => !v)}
+                    sendEmail={sendEmailOpt}
+                    onToggleSendEmail={setSendEmailOpt}
+                    smtpConfigured={smtpConfigured}
+                    emailPreview={resetTarget.email}
+                    customLabel="Mật khẩu tạm thời tùy chỉnh (tối thiểu 8 ký tự)"
+                    emailDescWhenReady={`Gửi thẳng tới hộp thư ${resetTarget.email} qua SMTP đã cấu hình.`}
+                  />
 
                   <div className="modal-footer">
                     <button

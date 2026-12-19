@@ -156,13 +156,11 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 
 	// Bộ giới hạn tần suất (Rate Limit) bảo vệ các endpoint xác thực và AI Chat
 	loginRateLimit := middleware.RateLimitMiddleware("auth_login", 10, time.Minute)
-	registerRateLimit := middleware.RateLimitMiddleware("auth_register", 5, time.Minute)
 	otpRateLimit := middleware.RateLimitMiddleware("auth_otp", 5, time.Minute)
 	aiChatRateLimit := middleware.RateLimitMiddleware("ai_chat", 20, time.Minute)
 	pdfUploadRateLimit := middleware.RateLimitMiddleware("pdf_upload", 10, time.Minute)
 
-	// Routes cho Auth & Hồ sơ cá nhân
-	router.POST("/api/auth/register", registerRateLimit, userController.Register)
+	// Routes cho Auth & Hồ sơ cá nhân (đóng cổng tự đăng ký công khai; tài khoản nội bộ do Admin cấp)
 	router.POST("/api/auth/login", loginRateLimit, userController.Login)
 	router.POST("/api/auth/forgot-password", otpRateLimit, userController.ForgotPassword)
 	router.POST("/api/auth/reset-password-otp", otpRateLimit, userController.ConfirmResetOTP)
@@ -176,6 +174,7 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 	{
 		adminGroup.GET("/overview", adminController.GetOverview)
 		adminGroup.GET("/users", adminController.ListUsers)
+		adminGroup.POST("/users", adminController.CreateUser)
 		adminGroup.PATCH("/users/:id/status", adminController.UpdateUserStatus)
 		adminGroup.POST("/users/:id/reset-password", adminController.ResetUserPassword)
 

@@ -12,6 +12,13 @@
   flex-wrap: wrap;
 }
 
+.admin-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .admin-page-title {
   margin: 0;
   font-size: 24px;

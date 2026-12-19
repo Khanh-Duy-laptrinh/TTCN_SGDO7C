@@ -60,6 +60,22 @@ func (ctrl *Controller) ListUsers(c *gin.Context) {
 	c.JSON(http.StatusOK, res)
 }
 
+// CreateUser xử lý POST /api/admin/users để Quản trị viên tạo & cấp phát tài khoản nội bộ mới
+func (ctrl *Controller) CreateUser(c *gin.Context) {
+	var req adminmodel.CreateUserRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"message": "Vui lòng nhập họ tên (2–100 ký tự), email hợp lệ và mật khẩu tối thiểu 8 ký tự (hoặc chọn tự động sinh)"})
+		return
+	}
+
+	resp, svcErr := ctrl.service.CreateUser(c.Request.Context(), req)
+	if svcErr != nil {
+		c.JSON(svcErr.StatusCode, gin.H{"message": svcErr.Message})
+		return
+	}
+	c.JSON(http.StatusCreated, resp)
+}
+
 func (ctrl *Controller) UpdateUserStatus(c *gin.Context) {
 	adminID, ok := getAdminID(c)
 	if !ok {

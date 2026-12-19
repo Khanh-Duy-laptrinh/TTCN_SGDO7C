@@ -97,11 +97,7 @@ function App() {
           />
           <Route
             path="/register"
-            element={
-              <GuestRoute>
-                <LoginPage />
-              </GuestRoute>
-            }
+            element={<Navigate to="/login" replace />}
           />
           {/* Trang mặc định điều hướng đúng theo vai trò */}
           <Route index element={<RoleHomeRedirect />} />

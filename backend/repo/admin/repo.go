@@ -10,6 +10,7 @@ import (
 	adminmodel "openresearch-backend/models/admin"
 	categorymodel "openresearch-backend/models/category"
 	papermodel "openresearch-backend/models/paper"
+	rolemodel "openresearch-backend/models/role"
 	usermodel "openresearch-backend/models/user"
 
 	"gorm.io/gorm"
@@ -18,6 +19,9 @@ import (
 type Repository interface {
 	GetOverview(ctx context.Context) (*adminmodel.AdminOverviewResponse, error)
 	ListUsers(ctx context.Context, search string, status string, roleName string, page int, limit int) ([]adminmodel.AdminUserItem, int64, error)
+	FindUserByEmail(ctx context.Context, email string) (*usermodel.User, error)
+	FindRoleByName(ctx context.Context, roleName string) (*rolemodel.Role, error)
+	CreateUser(ctx context.Context, u *usermodel.User) error
 	FindUserWithRole(ctx context.Context, userID uint) (*usermodel.User, string, error)
 	CountActiveAdmins(ctx context.Context) (int64, error)
 	UpdateUserFields(ctx context.Context, userID uint, updates map[string]interface{}) error
@@ -208,6 +212,26 @@ func (r *repository) ListUsers(ctx context.Context, search string, status string
 		})
 	}
 	return items, total, nil
+}
+
+func (r *repository) FindUserByEmail(ctx context.Context, email string) (*usermodel.User, error) {
+	var u usermodel.User
+	if err := r.db.WithContext(ctx).Where("LOWER(TRIM(email)) = ?", strings.ToLower(strings.TrimSpace(email))).First(&u).Error; err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (r *repository) FindRoleByName(ctx context.Context, roleName string) (*rolemodel.Role, error) {
+	var role rolemodel.Role
+	if err := r.db.WithContext(ctx).Where("LOWER(role_name) = ?", strings.ToLower(strings.TrimSpace(roleName))).First(&role).Error; err != nil {
+		return nil, err
+	}
+	return &role, nil
+}
+
+func (r *repository) CreateUser(ctx context.Context, u *usermodel.User) error {
+	return r.db.WithContext(ctx).Create(u).Error
 }
 
 func (r *repository) FindUserWithRole(ctx context.Context, userID uint) (*usermodel.User, string, error) {

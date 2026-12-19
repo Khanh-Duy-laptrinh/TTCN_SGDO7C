@@ -190,21 +190,6 @@ export const useAuthFeature = (showToast) => {
     return data;
   };
 
-  const register = async (userName, email, password) => {
-    const response = await fetch(`${API_BASE}/api/auth/register`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ user_name: userName, email, password }),
-    });
-    const data = await response.json();
-
-    if (!response.ok) {
-      throw new Error(data.message || "Đăng ký thất bại");
-    }
-
-    showToast(data.message || "Đăng ký tài khoản thành công!", "success");
-  };
-
   // --------------------------------------------------------------------------
   // [CƠ CHẾ]: Đăng xuất sạch phiên làm việc trên cả Backend (cookie) và Frontend (state/cache)
   // - Cách hoạt động : Gọi POST /api/auth/logout xóa cookie HttpOnly rồi reset user & sessionStorage
@@ -230,7 +215,6 @@ export const useAuthFeature = (showToast) => {
     setUser,
     authLoading,
     login,
-    register,
     logout,
     updateProfile,
     changePassword,

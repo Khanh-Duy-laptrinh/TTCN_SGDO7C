@@ -35,7 +35,6 @@ func (e *ServiceError) Error() string {
 }
 
 type Service interface {
-	Register(ctx context.Context, req usermodel.RegisterRequest) *ServiceError
 	Login(ctx context.Context, req usermodel.LoginRequest) (string, *usermodel.UserProfileResponse, int, *ServiceError)
 	GetCurrentUser(ctx context.Context, userID uint) (*usermodel.UserProfileResponse, *ServiceError)
 	UpdateProfile(ctx context.Context, userID uint, req usermodel.UpdateProfileRequest) (*usermodel.UserProfileResponse, *ServiceError)
@@ -58,72 +57,6 @@ func NewService(userRepo userrepo.Repository, roleRepo rolerepo.Repository) Serv
 		roleRepo:     roleRepo,
 		otpFailCount: make(map[uint]int),
 	}
-}
-
-// --------------------------------------------------------------------------
-// [CƠ CHẾ]: Đăng ký tài khoản mới và ép vai trò mặc định Researcher chống leo thang quyền
-// - Cách hoạt động : Chuẩn hóa email/tên -> kiểm tra trùng email (409) -> băm mật khẩu bcrypt
-//                    -> tự tra ID vai trò "Researcher" từ DB thay vì tin role từ client gửi lên
-// - Lưu ý          : Trạng thái khởi tạo luôn là ACTIVE; không thể tự đăng ký thành Admin
-// --------------------------------------------------------------------------
-func (s *service) Register(ctx context.Context, req usermodel.RegisterRequest) *ServiceError {
-	email := strings.ToLower(strings.TrimSpace(req.Email))
-	cleanName := strings.Join(strings.Fields(strings.TrimSpace(req.User_name)), " ")
-	if runeLen := len([]rune(cleanName)); runeLen < 2 || runeLen > 100 {
-		return &ServiceError{
-			StatusCode: http.StatusBadRequest,
-			Message:    "Họ và tên phải có từ 2 đến 100 ký tự",
-		}
-	}
-
-	// Kiểm tra email đã tồn tại chưa
-	if _, err := s.userRepo.FindByEmail(ctx, email); err == nil {
-		return &ServiceError{
-			StatusCode: http.StatusConflict,
-			Message:    "Email đã được đăng ký",
-		}
-	}
-
-	// Mã hóa mật khẩu
-	hashedPassword, err := bcrypt.GenerateFromPassword(
-		[]byte(req.Password),
-		bcrypt.DefaultCost,
-	)
-	if err != nil {
-		return &ServiceError{
-			StatusCode: http.StatusInternalServerError,
-			Message:    "Không thể mã hóa mật khẩu",
-			Err:        err,
-		}
-	}
-
-	// Lấy vai trò mặc định "Researcher"
-	role, err := s.roleRepo.FindByName(ctx, "Researcher")
-	if err != nil {
-		return &ServiceError{
-			StatusCode: http.StatusInternalServerError,
-			Message:    "Không tìm thấy vai trò mặc định",
-			Err:        err,
-		}
-	}
-
-	newUser := usermodel.User{
-		Email:         email,
-		User_name:     cleanName,
-		Password_hash: string(hashedPassword),
-		Role_id:       role.Id,
-		Status:        usermodel.StatusActive, // Mặc định trạng thái tài khoản là ACTIVE
-	}
-
-	if err := s.userRepo.Create(ctx, &newUser); err != nil {
-		return &ServiceError{
-			StatusCode: http.StatusInternalServerError,
-			Message:    "Không thể tạo tài khoản",
-			Err:        err,
-		}
-	}
-
-	return nil
 }
 
 // --------------------------------------------------------------------------

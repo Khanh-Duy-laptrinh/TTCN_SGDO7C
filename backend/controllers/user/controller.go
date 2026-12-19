@@ -19,27 +19,6 @@ func NewController(service userservice.Service) *Controller {
 	return &Controller{service: service}
 }
 
-func (ctrl *Controller) Register(c *gin.Context) {
-	var req usermodel.RegisterRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"message": "Dữ liệu đăng ký không hợp lệ",
-		})
-		return
-	}
-
-	if svcErr := ctrl.service.Register(c.Request.Context(), req); svcErr != nil {
-		c.JSON(svcErr.StatusCode, gin.H{
-			"message": svcErr.Message,
-		})
-		return
-	}
-
-	c.JSON(http.StatusCreated, gin.H{
-		"message": "Đăng ký tài khoản thành công",
-	})
-}
-
 // --------------------------------------------------------------------------
 // [CƠ CHẾ]: Xử lý HTTP POST /api/auth/login & Đóng gói JWT vào Cookie HttpOnly
 // - Cách hoạt động : Gọi Service kiểm tra tài khoản -> gắn JWT vào cookie "auth_token" với cờ

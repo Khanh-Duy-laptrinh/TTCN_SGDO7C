@@ -634,6 +634,32 @@
   font-weight: 600;
 }
 
+.login-internal-notice {
+  margin-top: 1.5rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.75rem;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 0.72rem;
+  line-height: 1.5;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+}
+
+.login-internal-notice .material-symbols-outlined {
+  font-size: 1rem;
+  color: #5138d6;
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+}
+
+.login-internal-notice strong {
+  color: #1e293b;
+  font-weight: 600;
+}
+
 @media (max-width: 1023px) {
   .login-page {
     flex-direction: column;

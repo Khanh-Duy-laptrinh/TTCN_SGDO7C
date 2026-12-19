@@ -65,6 +65,20 @@ type ResetUserPasswordResponse struct {
 	MustChangePassword bool   `json:"must_change_password"`
 }
 
+// CreateUserResponse báo cáo kết quả Admin tạo mới & bàn giao tài khoản nội bộ
+type CreateUserResponse struct {
+	User               AdminUserItem `json:"user"`
+	Message            string        `json:"message"`
+	Email              string        `json:"email"`
+	UserName           string        `json:"user_name"`
+	RoleName           string        `json:"role_name"`
+	EmailSent          bool          `json:"email_sent"`
+	SMTPConfigured     bool          `json:"smtp_configured"`
+	EmailError         string        `json:"email_error,omitempty"`
+	TemporaryPassword  string        `json:"temporary_password,omitempty"`
+	MustChangePassword bool          `json:"must_change_password"`
+}
+
 // AdminTemplateItem ánh xạ mẫu cấu trúc bài báo kèm lượt sử dụng ẩn danh
 type AdminTemplateItem struct {
 	ID               uint            `json:"id"`
