@@ -44,6 +44,23 @@ export const EditorToolbar = ({
     e.preventDefault();
   };
 
+  // [CƠ CHẾ]: Phòng vệ kép cho định dạng chữ (Test Case #27)
+  // - Cách hoạt động : Nếu vùng chọn đang dính codeBlock (marks: "") hoặc code mark (excludes: "_")
+  //                    do dữ liệu cũ copy từ ngoài trước đây, tự chuyển về paragraph/gỡ code
+  //                    rồi mới bật/tắt Bold, Italic, Underline, Strike, Highlight
+  const runFormatMark = (commandName) => {
+    let chain = editor.chain().focus();
+    if (editor.isActive("codeBlock")) {
+      chain = chain.setParagraph();
+    }
+    if (editor.isActive("code")) {
+      chain = chain.unsetCode();
+    }
+    if (typeof chain[commandName] === "function") {
+      chain[commandName]().run();
+    }
+  };
+
   return (
     <div
       className="editor-toolbar"
@@ -99,7 +116,7 @@ export const EditorToolbar = ({
         <button
           type="button"
           disabled={!canEdit}
-          onClick={() => editor.chain().focus().toggleBold().run()}
+          onClick={() => runFormatMark("toggleBold")}
           className={`editor-tool-btn ${editor.isActive("bold") ? "is-active" : ""}`}
           title="In đậm (Ctrl+B)"
         >
@@ -108,7 +125,7 @@ export const EditorToolbar = ({
         <button
           type="button"
           disabled={!canEdit}
-          onClick={() => editor.chain().focus().toggleItalic().run()}
+          onClick={() => runFormatMark("toggleItalic")}
           className={`editor-tool-btn ${editor.isActive("italic") ? "is-active" : ""}`}
           style={{ fontStyle: "italic", fontFamily: "serif" }}
           title="In nghiêng (Ctrl+I)"
@@ -118,7 +135,7 @@ export const EditorToolbar = ({
         <button
           type="button"
           disabled={!canEdit}
-          onClick={() => editor.chain().focus().toggleUnderline().run()}
+          onClick={() => runFormatMark("toggleUnderline")}
           className={`editor-tool-btn ${editor.isActive("underline") ? "is-active" : ""}`}
           style={{ textDecoration: "underline" }}
           title="Gạch chân (Ctrl+U)"
@@ -128,7 +145,7 @@ export const EditorToolbar = ({
         <button
           type="button"
           disabled={!canEdit}
-          onClick={() => editor.chain().focus().toggleStrike().run()}
+          onClick={() => runFormatMark("toggleStrike")}
           className={`editor-tool-btn ${editor.isActive("strike") ? "is-active" : ""}`}
           style={{ textDecoration: "line-through" }}
           title="Gạch ngang"
@@ -138,7 +155,7 @@ export const EditorToolbar = ({
         <button
           type="button"
           disabled={!canEdit}
-          onClick={() => editor.chain().focus().toggleHighlight().run()}
+          onClick={() => runFormatMark("toggleHighlight")}
           className={`editor-tool-btn ${editor.isActive("highlight") ? "is-active" : ""}`}
           title="Đánh dấu nổi bật (Highlight)"
         >
@@ -165,6 +182,20 @@ export const EditorToolbar = ({
           title="Chỉ số trên (Superscript)"
         >
           X²
+        </button>
+        <button
+          type="button"
+          disabled={!canEdit}
+          onClick={() =>
+            editor.chain().focus().unsetAllMarks().clearNodes().unsetTextAlign().run()
+          }
+          className="editor-tool-btn"
+          title="Xóa định dạng chữ & đưa về văn bản chuẩn của web"
+          aria-label="Xóa định dạng chữ"
+        >
+          <span className="material-symbols-outlined" style={{ fontSize: "16px" }}>
+            format_clear
+          </span>
         </button>
 
         <div className="editor-tool-sep" />

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useApp } from "../context/AppContext";
 import { Toast } from "../components/common/Toast";
@@ -33,12 +33,36 @@ const LoginPage = () => {
   const [forgotOtp, setForgotOtp] = useState("");
   const [forgotBusy, setForgotBusy] = useState(false);
   const [forgotError, setForgotError] = useState("");
+  const [forgotErrorCode, setForgotErrorCode] = useState(0);
+  const [forgotInfoMessage, setForgotInfoMessage] = useState("");
+  const [forgotCooldown, setForgotCooldown] = useState(0);
+  const forgotEmailInputRef = useRef(null);
 
-  // mở quên mật khẩu hộp thoại  
+  // Đếm ngược thời gian chờ gửi lại OTP ngay tại Bước 2
+  useEffect(() => {
+    if (!forgotModalOpen || forgotCooldown <= 0) return undefined;
+    const timerId = window.setInterval(() => {
+      setForgotCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timerId);
+  }, [forgotModalOpen, forgotCooldown > 0]);
+
+  // Chọn icon phù hợp theo mã lỗi HTTP ở hộp thoại Quên mật khẩu
+  const getForgotErrorIcon = (statusCode) => {
+    if (statusCode === 404) return "person_off";
+    if (statusCode === 403) return "block";
+    if (statusCode === 429) return "schedule";
+    return "error";
+  };
+
+  // Mở hộp thoại quên mật khẩu và đặt lại toàn bộ trạng thái tạm
   const openForgotDialog = () => {
     setForgotEmail(email.trim());
     setForgotOtp("");
     setForgotError("");
+    setForgotErrorCode(0);
+    setForgotInfoMessage("");
+    setForgotCooldown(0);
     setForgotStep("request");
     setForgotModalOpen(true);
   };
@@ -48,19 +72,61 @@ const LoginPage = () => {
     e.preventDefault();
     const clean = forgotEmail.trim();
     if (!clean) {
+      setForgotErrorCode(400);
       setForgotError("Vui lòng nhập email tài khoản đã được Quản trị viên cấp phát.");
+      forgotEmailInputRef.current?.focus();
       return;
     }
     setForgotError("");
+    setForgotErrorCode(0);
     setForgotBusy(true);
     try {
-      await requestForgotPasswordOTP(clean);
+      const data = await requestForgotPasswordOTP(clean);
+      setForgotInfoMessage(
+        data?.message ||
+          `Mã OTP 6 chữ số đã được gửi tới ${clean}. Vui lòng kiểm tra Hộp thư đến (hoặc mục Spam).`,
+      );
+      setForgotCooldown(Number(data?.cooldown_seconds) > 0 ? Number(data.cooldown_seconds) : 60);
       setForgotStep("verify");
       setForgotOtp("");
     } catch (err) {
+      const status = Number(err?.status) || 0;
+      setForgotErrorCode(status);
       setForgotError(
         err instanceof Error ? err.message : "Không thể gửi mã OTP lúc này.",
       );
+      if (status === 404 || status === 403 || status === 400) {
+        forgotEmailInputRef.current?.focus();
+      }
+    } finally {
+      setForgotBusy(false);
+    }
+  };
+
+  // Gửi lại mã OTP trực tiếp từ Bước 2 sau khi hết thời gian chờ cooldown
+  const handleResendOtp = async () => {
+    const clean = forgotEmail.trim();
+    if (!clean || forgotBusy || forgotCooldown > 0) return;
+    setForgotError("");
+    setForgotErrorCode(0);
+    setForgotBusy(true);
+    try {
+      const data = await requestForgotPasswordOTP(clean);
+      setForgotInfoMessage(
+        data?.message ||
+          `Mã OTP 6 chữ số mới đã được gửi tới ${clean}. Vui lòng kiểm tra Hộp thư đến (hoặc mục Spam).`,
+      );
+      setForgotCooldown(Number(data?.cooldown_seconds) > 0 ? Number(data.cooldown_seconds) : 60);
+      setForgotOtp("");
+    } catch (err) {
+      const status = Number(err?.status) || 0;
+      setForgotErrorCode(status);
+      setForgotError(
+        err instanceof Error ? err.message : "Không thể gửi lại mã OTP lúc này.",
+      );
+      if (status === 429) {
+        setForgotCooldown(60);
+      }
     } finally {
       setForgotBusy(false);
     }
@@ -71,15 +137,19 @@ const LoginPage = () => {
     e.preventDefault();
     const cleanOtp = forgotOtp.replace(/\D/g, "").slice(0, 6);
     if (cleanOtp.length !== 6) {
+      setForgotErrorCode(400);
       setForgotError("Vui lòng nhập đủ 6 chữ số OTP nhận được trong email.");
       return;
     }
     setForgotError("");
+    setForgotErrorCode(0);
     setForgotBusy(true);
     try {
       await confirmForgotPasswordOTP(forgotEmail.trim(), cleanOtp);
+      setForgotCooldown(0);
       setForgotStep("done");
     } catch (err) {
+      setForgotErrorCode(Number(err?.status) || 0);
       setForgotError(
         err instanceof Error ? err.message : "Mã OTP không chính xác hoặc đã hết hạn.",
       );
@@ -336,8 +406,8 @@ const LoginPage = () => {
 
             {forgotError && (
               <div className="login-inline-error" style={{ marginBottom: "0.75rem" }} role="alert">
-                <span className="material-symbols-outlined" style={{ fontSize: "16px" }}>
-                  error
+                <span className="material-symbols-outlined" style={{ fontSize: "17px", flexShrink: 0 }}>
+                  {getForgotErrorIcon(forgotErrorCode)}
                 </span>
                 <span>{forgotError}</span>
               </div>
@@ -353,18 +423,34 @@ const LoginPage = () => {
                   <label className="login-field-label" htmlFor="forgot-email-input">
                     Email tài khoản <span className="login-required">*</span>
                   </label>
-                  <div className="login-input-shell">
+                  <div
+                    className={`login-input-shell ${
+                      forgotError && (forgotErrorCode === 404 || forgotErrorCode === 403 || forgotErrorCode === 400)
+                        ? "is-error"
+                        : ""
+                    }`}
+                  >
                     <div className="login-input-icon">
                       <span className="material-symbols-outlined">mail</span>
                     </div>
                     <input
+                      ref={forgotEmailInputRef}
                       id="forgot-email-input"
                       type="email"
                       required
+                      aria-invalid={
+                        Boolean(
+                          forgotError &&
+                            (forgotErrorCode === 404 || forgotErrorCode === 403 || forgotErrorCode === 400),
+                        )
+                      }
                       value={forgotEmail}
                       onChange={(e) => {
                         setForgotEmail(e.target.value);
-                        if (forgotError) setForgotError("");
+                        if (forgotError) {
+                          setForgotError("");
+                          setForgotErrorCode(0);
+                        }
                       }}
                       placeholder="ví dụ: nguyen.van.a@stu.edu.vn"
                       className="login-input"
@@ -398,7 +484,16 @@ const LoginPage = () => {
             {forgotStep === "verify" && (
               <form onSubmit={handleVerifyOtpSubmit} className="login-form">
                 <div className="login-forgot-info-box">
-                  Mã OTP 6 chữ số đã được gửi tới <strong>{forgotEmail}</strong>. Vui lòng kiểm tra Hộp thư đến (hoặc mục Spam).
+                  {forgotInfoMessage ? (
+                    <>
+                      {forgotInfoMessage}{" "}
+                      <span className="login-forgot-email-highlight">({forgotEmail})</span>
+                    </>
+                  ) : (
+                    <>
+                      Mã OTP 6 chữ số đã được gửi tới <strong>{forgotEmail}</strong>. Vui lòng kiểm tra Hộp thư đến (hoặc mục Spam).
+                    </>
+                  )}
                 </div>
                 <div>
                   <label className="login-field-label" htmlFor="forgot-otp-input">
@@ -413,7 +508,10 @@ const LoginPage = () => {
                     value={forgotOtp}
                     onChange={(e) => {
                       setForgotOtp(e.target.value.replace(/\D/g, "").slice(0, 6));
-                      if (forgotError) setForgotError("");
+                      if (forgotError) {
+                        setForgotError("");
+                        setForgotErrorCode(0);
+                      }
                     }}
                     placeholder="••••••"
                     className="login-otp-input"
@@ -426,10 +524,21 @@ const LoginPage = () => {
                     onClick={() => {
                       setForgotStep("request");
                       setForgotError("");
+                      setForgotErrorCode(0);
                     }}
                     className="login-forgot-button"
                   >
-                    Đổi email / Gửi lại OTP
+                    Đổi email khác
+                  </button>
+                  <button
+                    type="button"
+                    disabled={forgotBusy || forgotCooldown > 0}
+                    onClick={handleResendOtp}
+                    className="login-forgot-button"
+                  >
+                    {forgotCooldown > 0
+                      ? `Gửi lại mã OTP (${forgotCooldown}s)`
+                      : "Gửi lại mã OTP"}
                   </button>
                 </div>
                 <div className="login-forgot-actions">

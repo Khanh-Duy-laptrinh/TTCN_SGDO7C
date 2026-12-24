@@ -57,6 +57,120 @@ var (
 	integrityPunctRE = regexp.MustCompile(`\s+([.,;:!?])(\s|$)`)
 )
 
+// Bảng ghép cặp cơ bản (base + 1 dấu tổ hợp) sang Unicode NFC cho Tiếng Việt & Latin mở rộng
+var nfcSingleCompose = map[[2]rune]rune{
+	// Dấu mũ, dấu trăng, dấu móc (â, ă, ê, ô, ơ, ư)
+	{'a', '\u0302'}: 'â', {'A', '\u0302'}: 'Â',
+	{'a', '\u0306'}: 'ă', {'A', '\u0306'}: 'Ă',
+	{'e', '\u0302'}: 'ê', {'E', '\u0302'}: 'Ê',
+	{'o', '\u0302'}: 'ô', {'O', '\u0302'}: 'Ô',
+	{'o', '\u031B'}: 'ơ', {'O', '\u031B'}: 'Ơ',
+	{'u', '\u031B'}: 'ư', {'U', '\u031B'}: 'Ư',
+	// 5 dấu thanh trên nguyên âm không mũ/móc
+	{'a', '\u0300'}: 'à', {'a', '\u0301'}: 'á', {'a', '\u0309'}: 'ả', {'a', '\u0303'}: 'ã', {'a', '\u0323'}: 'ạ',
+	{'A', '\u0300'}: 'À', {'A', '\u0301'}: 'Á', {'A', '\u0309'}: 'Ả', {'A', '\u0303'}: 'Ã', {'A', '\u0323'}: 'Ạ',
+	{'e', '\u0300'}: 'è', {'e', '\u0301'}: 'é', {'e', '\u0309'}: 'ẻ', {'e', '\u0303'}: 'ẽ', {'e', '\u0323'}: 'ẹ',
+	{'E', '\u0300'}: 'È', {'E', '\u0301'}: 'É', {'E', '\u0309'}: 'Ẻ', {'E', '\u0303'}: 'Ẽ', {'E', '\u0323'}: 'Ẹ',
+	{'i', '\u0300'}: 'ì', {'i', '\u0301'}: 'í', {'i', '\u0309'}: 'ỉ', {'i', '\u0303'}: 'ĩ', {'i', '\u0323'}: 'ị',
+	{'I', '\u0300'}: 'Ì', {'I', '\u0301'}: 'Í', {'I', '\u0309'}: 'Ỉ', {'I', '\u0303'}: 'Ĩ', {'I', '\u0323'}: 'Ị',
+	{'o', '\u0300'}: 'ò', {'o', '\u0301'}: 'ó', {'o', '\u0309'}: 'ỏ', {'o', '\u0303'}: 'õ', {'o', '\u0323'}: 'ọ',
+	{'O', '\u0300'}: 'Ò', {'O', '\u0301'}: 'Ó', {'O', '\u0309'}: 'Ỏ', {'O', '\u0303'}: 'Õ', {'O', '\u0323'}: 'Ọ',
+	{'u', '\u0300'}: 'ù', {'u', '\u0301'}: 'ú', {'u', '\u0309'}: 'ủ', {'u', '\u0303'}: 'ũ', {'u', '\u0323'}: 'ụ',
+	{'U', '\u0300'}: 'Ù', {'U', '\u0301'}: 'Ú', {'U', '\u0309'}: 'Ủ', {'U', '\u0303'}: 'Ũ', {'U', '\u0323'}: 'Ụ',
+	{'y', '\u0300'}: 'ỳ', {'y', '\u0301'}: 'ý', {'y', '\u0309'}: 'ỷ', {'y', '\u0303'}: 'ỹ', {'y', '\u0323'}: 'ỵ',
+	{'Y', '\u0300'}: 'Ỳ', {'Y', '\u0301'}: 'Ý', {'Y', '\u0309'}: 'Ỷ', {'Y', '\u0303'}: 'Ỹ', {'Y', '\u0323'}: 'Ỵ',
+	// 5 dấu thanh trên nguyên âm đã có mũ/trăng/móc
+	{'â', '\u0300'}: 'ầ', {'â', '\u0301'}: 'ấ', {'â', '\u0309'}: 'ẩ', {'â', '\u0303'}: 'ẫ', {'â', '\u0323'}: 'ậ',
+	{'Â', '\u0300'}: 'Ầ', {'Â', '\u0301'}: 'Ấ', {'Â', '\u0309'}: 'Ẩ', {'Â', '\u0303'}: 'Ẫ', {'Â', '\u0323'}: 'Ậ',
+	{'ă', '\u0300'}: 'ằ', {'ă', '\u0301'}: 'ắ', {'ă', '\u0309'}: 'ẳ', {'ă', '\u0303'}: 'ẵ', {'ă', '\u0323'}: 'ặ',
+	{'Ă', '\u0300'}: 'Ằ', {'Ă', '\u0301'}: 'Ắ', {'Ă', '\u0309'}: 'Ẳ', {'Ă', '\u0303'}: 'Ẵ', {'Ă', '\u0323'}: 'Ặ',
+	{'ê', '\u0300'}: 'ề', {'ê', '\u0301'}: 'ế', {'ê', '\u0309'}: 'ể', {'ê', '\u0303'}: 'ễ', {'ê', '\u0323'}: 'ệ',
+	{'Ê', '\u0300'}: 'Ề', {'Ê', '\u0301'}: 'Ế', {'Ê', '\u0309'}: 'Ể', {'Ê', '\u0303'}: 'Ễ', {'Ê', '\u0323'}: 'Ệ',
+	{'ô', '\u0300'}: 'ồ', {'ô', '\u0301'}: 'ố', {'ô', '\u0309'}: 'ổ', {'ô', '\u0303'}: 'ỗ', {'ô', '\u0323'}: 'ộ',
+	{'Ô', '\u0300'}: 'Ồ', {'Ô', '\u0301'}: 'Ố', {'Ô', '\u0309'}: 'Ổ', {'Ô', '\u0303'}: 'Ỗ', {'Ô', '\u0323'}: 'Ộ',
+	{'ơ', '\u0300'}: 'ờ', {'ơ', '\u0301'}: 'ớ', {'ơ', '\u0309'}: 'ở', {'ơ', '\u0303'}: 'ỡ', {'ơ', '\u0323'}: 'ợ',
+	{'Ơ', '\u0300'}: 'Ờ', {'Ơ', '\u0301'}: 'Ớ', {'Ơ', '\u0309'}: 'Ở', {'Ơ', '\u0303'}: 'Ỡ', {'Ơ', '\u0323'}: 'Ợ',
+	{'ư', '\u0300'}: 'ừ', {'ư', '\u0301'}: 'ứ', {'ư', '\u0309'}: 'ử', {'ư', '\u0303'}: 'ữ', {'ư', '\u0323'}: 'ự',
+	{'Ư', '\u0300'}: 'Ừ', {'Ư', '\u0301'}: 'Ứ', {'Ư', '\u0309'}: 'Ử', {'Ư', '\u0303'}: 'Ữ', {'Ư', '\u0323'}: 'Ự',
+	// đ / Đ dạng gạch ngang tổ hợp
+	{'d', '\u0335'}: 'đ', {'D', '\u0335'}: 'Đ',
+}
+
+func isCombiningToneMark(r rune) bool {
+	return r == '\u0300' || r == '\u0301' || r == '\u0303' || r == '\u0309' || r == '\u0323'
+}
+
+func isCombiningShapeMark(r rune) bool {
+	return r == '\u0302' || r == '\u0306' || r == '\u031B' || r == '\u0335'
+}
+
+// --------------------------------------------------------------------------
+// [CƠ CHẾ]: Chuẩn hóa đầu vào Kiểm tra Tương đồng về Unicode NFC Tiếng Việt (0 dependency)
+// - Cách hoạt động : Xóa ký tự ẩn (\u200B..\u200D, \uFEFF, \u00AD), đổi NBSP về dấu cách,
+//                    và hợp nhất tổ hợp dấu NFD (kể cả đảo thứ tự thanh/mũ) thành NFC chuẩn
+// - Lưu ý          : Bắt buộc gọi TRƯỚC tokenizeIntegrityWords để byte offset StartByte/EndByte
+//                    luôn khớp 100% khi cắt đoạn trích DraftExcerpt/SourceExcerpt
+// --------------------------------------------------------------------------
+func normalizeIntegrityInput(text string) string {
+	if text == "" {
+		return ""
+	}
+	runes := []rune(text)
+	out := make([]rune, 0, len(runes))
+
+	for i := 0; i < len(runes); {
+		r := runes[i]
+		// Xóa ký tự điều khiển vô hình thường lẫn khi copy từ PDF/Web
+		if r == '\u200B' || r == '\u200C' || r == '\u200D' || r == '\uFEFF' || r == '\u00AD' || r == '\u2060' {
+			i++
+			continue
+		}
+		if r == '\u00A0' || r == '\u202F' || r == '\u2007' || r == '\u2009' || r == '\u200A' {
+			out = append(out, ' ')
+			i++
+			continue
+		}
+
+		// Gom tối đa các dấu tổ hợp đi ngay sau ký tự gốc
+		base := r
+		j := i + 1
+		var marks []rune
+		for j < len(runes) && (isCombiningShapeMark(runes[j]) || isCombiningToneMark(runes[j])) {
+			marks = append(marks, runes[j])
+			j++
+		}
+		if len(marks) > 0 {
+			// Ưu tiên ghép dấu mũ/trăng/móc/gạch trước để xử lý đúng cả chuỗi đảo thứ tự (vd a + nặng + mũ -> ậ)
+			rem := make([]rune, 0, len(marks))
+			for _, m := range marks {
+				if isCombiningShapeMark(m) {
+					if composed, ok := nfcSingleCompose[[2]rune{base, m}]; ok {
+						base = composed
+						continue
+					}
+				}
+				rem = append(rem, m)
+			}
+			finalRem := make([]rune, 0, len(rem))
+			for _, m := range rem {
+				if composed, ok := nfcSingleCompose[[2]rune{base, m}]; ok {
+					base = composed
+					continue
+				}
+				finalRem = append(finalRem, m)
+			}
+			out = append(out, base)
+			out = append(out, finalRem...)
+			i = j
+			continue
+		}
+
+		out = append(out, base)
+		i++
+	}
+	return string(out)
+}
+
 func roundTwoDecimals(v float64) float64 {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0
@@ -337,10 +451,11 @@ func (localHybridV2Provider) Check(ctx context.Context, draft integrityDocData, 
 		return 0, papermodel.IntegrityResult{}, err
 	}
 
+	draft.PlainText = normalizeIntegrityInput(draft.PlainText)
 	draftTokens := tokenizeIntegrityWords(draft.PlainText)
 	result := papermodel.IntegrityResult{
 		DraftWordsCount: len(draftTokens),
-		Note:            "Kết quả đo theo 5-word shingling và độ phủ toàn bài trên dữ liệu nội bộ; tỷ lệ phản ánh mức trùng lặp tham khảo, không phải kết luận đạo văn.",
+		Note:            "Kết quả đo theo 5-word shingling và độ phủ toàn bài trên văn bản nguyên gốc nội bộ (Abstract, Toàn văn PDF tài liệu & bản thảo cùng dự án); không đối chiếu văn bản đã dịch/diễn giải lại từ AI và không phải kết luận đạo văn.",
 		Sources:         []papermodel.IntegritySource{},
 	}
 
@@ -378,6 +493,7 @@ func (localHybridV2Provider) Check(ctx context.Context, draft integrityDocData, 
 			// Bắt buộc bóc văn bản sạch từ JSON TipTap của bản thảo ứng viên
 			candPlain = extractIntegrityDocData(candidate.Content).PlainText
 		}
+		candPlain = normalizeIntegrityInput(candPlain)
 		if strings.TrimSpace(candPlain) == "" {
 			continue
 		}
@@ -604,7 +720,7 @@ func extractIntegrityDocData(raw string) integrityDocData {
 
 	walkBlocks(parsed.Doc)
 	return integrityDocData{
-		PlainText:   strings.Join(blocks, "\n"),
+		PlainText:   normalizeIntegrityInput(strings.Join(blocks, "\n")),
 		CitedDocIDs: citedMap,
 	}
 }
@@ -614,7 +730,7 @@ func extractIntegrityPlainText(raw string) string {
 }
 
 func integrityHash(text string) string {
-	return integrityHashFromTokens(tokenizeIntegrityWords(text))
+	return integrityHashFromTokens(tokenizeIntegrityWords(normalizeIntegrityInput(text)))
 }
 
 // --------------------------------------------------------------------------

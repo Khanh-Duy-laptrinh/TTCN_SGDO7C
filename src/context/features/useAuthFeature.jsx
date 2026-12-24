@@ -160,11 +160,16 @@ export const useAuthFeature = (showToast) => {
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      throw new Error(data.message || "Không thể gửi mã OTP khôi phục mật khẩu");
+      // Đính kèm HTTP status để UI phân biệt rõ 404 (chưa đăng ký), 403 (bị khóa), 429 (chờ gửi lại), 503 (chưa bật SMTP)
+      const err = new Error(
+        data.message || "Không thể gửi mã OTP khôi phục mật khẩu",
+      );
+      err.status = response.status;
+      throw err;
     }
     showToast(
       data.message || "Đã gửi mã OTP 6 số tới email của bạn!",
-      "info",
+      "success",
     );
     return data;
   };

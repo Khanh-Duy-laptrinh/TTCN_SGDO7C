@@ -41,6 +41,12 @@ import {
 } from "../components/editor/extensions/IntegrityHighlightPlugin";
 import { EditorToolbar } from "../components/editor/EditorToolbar";
 import { ManuscriptBibliography } from "../components/editor/ManuscriptBibliography";
+import {
+  isInternalProseMirrorHTML,
+  normalizeAcademicUnicode,
+  sanitizePastedHTML,
+  sanitizePastedSlice,
+} from "../components/editor/pasteSanitizer";
 import "../styles/pages/ManuscriptEditorPage.css";
 
 const MATH_SYMBOLS = [
@@ -347,6 +353,7 @@ const ManuscriptEditorPage = () => {
   const persistVersionContentRef = useRef(null);
   const abstractTextareaRef = useRef(null);
   const exportPdfHandlerRef = useRef(null);
+  const lastPasteInternalRef = useRef(false);
   const printPreviewRef = useRef(false);
   printPreviewRef.current = printPreview;
 
@@ -370,6 +377,22 @@ const ManuscriptEditorPage = () => {
     editorProps: {
       attributes: {
         class: "editor-tiptap-prosemirror",
+      },
+      // Đánh dấu nguồn paste nội bộ TipTap (data-pm-slice) trước khi pipeline chuyển đổi HTML/Slice chạy
+      handleDOMEvents: {
+        paste: (_view, event) => {
+          const html = event.clipboardData?.getData("text/html") || "";
+          lastPasteInternalRef.current = isInternalProseMirrorHTML(html);
+          return false;
+        },
+      },
+      // Smart Academic Paste (Phương án 2A): chuẩn hóa font/cỡ chữ web, bỏ code/codeBlock/heading/layout table ngoài
+      transformPastedHTML: (html) => sanitizePastedHTML(html, { mode: "smart" }),
+      transformPastedText: (text) => normalizeAcademicUnicode(text),
+      transformPasted: (slice, view) => {
+        const isInternal = lastPasteInternalRef.current;
+        lastPasteInternalRef.current = false;
+        return sanitizePastedSlice(slice, view.state.schema, { isInternal });
       },
     },
     onUpdate: ({ editor: ed }) => {
@@ -2809,6 +2832,25 @@ const ManuscriptEditorPage = () => {
                     setHeaderMeta((prev) => ({ ...prev, abstract: e.target.value }));
                     markDirty();
                   }}
+                  onPaste={(e) => {
+                    // Chỉ chuẩn hóa Unicode NFC khi dán để không phá bộ gõ Telex/VNI lúc đang gõ phím
+                    const raw = e.clipboardData?.getData("text/plain");
+                    if (!raw) return;
+                    const normalized = normalizeAcademicUnicode(raw);
+                    if (normalized === raw) return;
+                    e.preventDefault();
+                    const el = e.currentTarget;
+                    const start = el.selectionStart ?? el.value.length;
+                    const end = el.selectionEnd ?? el.value.length;
+                    const nextVal = el.value.slice(0, start) + normalized + el.value.slice(end);
+                    setHeaderMeta((prev) => ({ ...prev, abstract: nextVal }));
+                    markDirty();
+                    requestAnimationFrame(() => {
+                      const cursor = start + normalized.length;
+                      el.selectionStart = cursor;
+                      el.selectionEnd = cursor;
+                    });
+                  }}
                   placeholder="Tóm tắt ngắn gọn mục tiêu, phương pháp đề xuất và kết quả nổi bật (khuyến nghị 150–250 từ)..."
                   className="editor-abstract-textarea"
                 />
@@ -3372,7 +3414,7 @@ const ManuscriptEditorPage = () => {
                       </button>
                     </div>
                     <p className="editor-integrity-note">
-                      Chỉ kiểm tra dữ liệu nội bộ theo quyền truy cập; không gửi bản thảo ra Internet và không tự kết luận đạo văn.
+                      Đối chiếu trực tiếp văn bản nguyên gốc nội bộ (Abstract &amp; Toàn văn PDF tài liệu, bản thảo cùng dự án) bằng 5-word shingle theo quyền truy cập; không gửi bài ra Internet, không quét nội dung do AI diễn giải/dịch lại và không phải kết luận đạo văn.
                     </p>
                   </div>
 

@@ -310,11 +310,10 @@ func (s *service) ChangePassword(ctx context.Context, userID uint, req usermodel
 // [CƠ CHẾ]: Bước 1 Quên mật khẩu — Gửi mã OTP 6 số tới Email tài khoản
 // - Cách hoạt động :
 //  1. Kiểm tra cấu hình SMTP trước (trả 503 nếu chưa bật SMTP).
-//  2. Tra cứu email; trả thành công trung tính nếu email không tồn tại (chống dò tài khoản).
+//  2. Tra cứu email trong hệ thống nội bộ STU: trả 404 nếu chưa tồn tại và 403 nếu tài khoản bị khóa.
 //  3. Sinh OTP 6 số ngẫu nhiên (crypto/rand), băm bcrypt lưu kèm hạn 10 phút, rồi gửi Email.
-//     - Lưu ý          : Có giãn cách tối thiểu 60 giây giữa 2 lần gửi liên tiếp; mật khẩu cũ
-//     của user KHÔNG bị thay đổi ở bước này để chống người lạ khóa tài khoản
-//
+// - Lưu ý          : endpoint đã gắn RateLimitMiddleware (5 req/phút/IP) và giãn cách 60 giây/tài khoản
+//                    để chống spam/rà quét; mật khẩu cũ KHÔNG bị đổi ở bước này.
 // --------------------------------------------------------------------------
 func (s *service) RequestForgotPasswordOTP(ctx context.Context, req usermodel.ForgotPasswordRequest) *ServiceError {
 	if !configs.LoadMailerConfig().IsConfigured() {
@@ -328,13 +327,33 @@ func (s *service) RequestForgotPasswordOTP(ctx context.Context, req usermodel.Fo
 	u, err := s.userRepo.FindByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
+			return &ServiceError{
+				StatusCode: http.StatusNotFound,
+				Message:    "Email này chưa được đăng ký trong hệ thống OpenResearch. Vui lòng kiểm tra lại chính tả hoặc liên hệ Quản trị viên STU để được cấp tài khoản.",
+			}
 		}
 		return &ServiceError{StatusCode: http.StatusInternalServerError, Message: "Lỗi hệ thống khi kiểm tra tài khoản", Err: err}
 	}
 
-	if !strings.EqualFold(strings.TrimSpace(u.Status), usermodel.StatusActive) {
-		return nil
+	// Kiểm tra trạng thái tài khoản trước khi cấp OTP (chỉ cho phép ACTIVE)
+	normalizedStatus := strings.ToUpper(strings.TrimSpace(u.Status))
+	if normalizedStatus == usermodel.StatusSuspended {
+		return &ServiceError{
+			StatusCode: http.StatusForbidden,
+			Message:    "Tài khoản gắn với email này hiện đang bị tạm khóa. Vui lòng liên hệ Quản trị viên STU để được hỗ trợ.",
+		}
+	}
+	if normalizedStatus == usermodel.StatusDisabled {
+		return &ServiceError{
+			StatusCode: http.StatusForbidden,
+			Message:    "Tài khoản gắn với email này hiện đang bị vô hiệu hóa. Vui lòng liên hệ Quản trị viên STU để được hỗ trợ.",
+		}
+	}
+	if normalizedStatus != "" && normalizedStatus != usermodel.StatusActive {
+		return &ServiceError{
+			StatusCode: http.StatusForbidden,
+			Message:    "Tài khoản gắn với email này hiện không thể khôi phục mật khẩu. Vui lòng liên hệ Quản trị viên STU.",
+		}
 	}
 
 	if u.ResetOTPExpiresAt != nil && time.Until(*u.ResetOTPExpiresAt) > 9*time.Minute {

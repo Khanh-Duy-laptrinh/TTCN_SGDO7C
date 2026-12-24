@@ -292,6 +292,16 @@
   box-shadow: 0 0 0 3px rgba(81, 56, 214, 0.1);
 }
 
+.login-input-shell.is-error {
+  border-color: #ef4444;
+  background: #fff5f5;
+}
+
+.login-input-shell.is-error:focus-within {
+  border-color: #dc2626;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.14);
+}
+
 .login-input-icon {
   position: absolute;
   top: 50%;
@@ -390,8 +400,14 @@
   cursor: pointer;
 }
 
-.login-forgot-button:hover {
+.login-forgot-button:hover:not(:disabled) {
   text-decoration: underline;
+}
+
+.login-forgot-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  text-decoration: none;
 }
 
 .login-submit-button {
@@ -615,7 +631,15 @@
 
 .login-forgot-links-row {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.login-forgot-email-highlight {
+  font-weight: 600;
+  word-break: break-all;
 }
 
 .login-demo-box {

@@ -69,7 +69,7 @@ func (r *repository) ListIntegrityCandidates(ctx context.Context, projectID, pap
 			'REFERENCE' AS source_type,
 			rd.id,
 			rd.title,
-			COALESCE(NULLIF(rd.full_text, ''), rd.abstract, '') AS content,
+			TRIM(CONCAT_WS('\n', NULLIF(TRIM(rd.abstract), ''), NULLIF(TRIM(rd.full_text), ''))) AS content,
 			COALESCE(rd.doi, '') AS doi,
 			COALESCE(rd.publication_year, 0) AS publication_year
 		FROM reference_document ref
@@ -99,7 +99,7 @@ func (r *repository) ListIntegrityCandidates(ctx context.Context, projectID, pap
 				'SYSTEM_DOC' AS source_type,
 				rd.id,
 				rd.title,
-				COALESCE(NULLIF(rd.full_text, ''), rd.abstract, '') AS content,
+				TRIM(CONCAT_WS('\n', NULLIF(TRIM(rd.abstract), ''), NULLIF(TRIM(rd.full_text), ''))) AS content,
 				COALESCE(rd.doi, '') AS doi,
 				COALESCE(rd.publication_year, 0) AS publication_year
 			FROM research_document rd
@@ -164,7 +164,7 @@ func (r *repository) GetIntegrityCorpusFingerprint(ctx context.Context, projectI
 			rd.id,
 			0 AS ver_id,
 			COALESCE(UNIX_TIMESTAMP(rd.updated_at), 0) AS updated,
-			COALESCE(CHAR_LENGTH(COALESCE(NULLIF(rd.full_text, ''), rd.abstract, '')), 0) AS size_len,
+			COALESCE(CHAR_LENGTH(TRIM(CONCAT_WS('\n', NULLIF(TRIM(rd.abstract), ''), NULLIF(TRIM(rd.full_text), '')))), 0) AS size_len,
 			COALESCE(rd.processing_status, '') AS status
 		FROM reference_document ref
 		JOIN project p ON p.id = ref.project_id

@@ -6,6 +6,7 @@ export const integrityHighlightPluginKey = new PluginKey("integrityHighlight");
 
 export const normalizeIntegrityNeedle = (text) =>
   String(text || "")
+    .normalize("NFC")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .replace(/\s+/g, " ")
@@ -39,15 +40,38 @@ const buildDocumentTextMap = (doc) => {
     const charToEnd = [];
 
     const pushStr = (str, startPm, endPm, perChar) => {
-      for (let k = 0; k < str.length; k += 1) {
-        raw += str[k];
-        if (perChar) {
-          charToStart.push(startPm + k);
-          charToEnd.push(startPm + k + 1);
-        } else {
+      if (!perChar) {
+        const normalized = String(str || "").normalize("NFC");
+        for (let k = 0; k < normalized.length; k += 1) {
+          raw += normalized[k];
           charToStart.push(startPm);
           charToEnd.push(endPm);
         }
+        return;
+      }
+      // Gom ký tự gốc kèm combining marks (NFD) thành 1 cụm NFC nhưng giữ nguyên span UTF-16 gốc trên ProseMirror
+      const src = String(str || "");
+      let idx = 0;
+      while (idx < src.length) {
+        let clusterEnd = idx + 1;
+        // Giữ nguyên surrogate pair nếu gặp ký tự ngoài BMP
+        const code = src.charCodeAt(idx);
+        if (code >= 0xd800 && code <= 0xdbff && clusterEnd < src.length) {
+          clusterEnd += 1;
+        }
+        while (clusterEnd < src.length && /[\u0300-\u036f]/.test(src[clusterEnd])) {
+          clusterEnd += 1;
+        }
+        const clusterRaw = src.slice(idx, clusterEnd);
+        const clusterNfc = clusterRaw.normalize("NFC");
+        const pmFrom = startPm + idx;
+        const pmTo = startPm + clusterEnd;
+        for (let k = 0; k < clusterNfc.length; k += 1) {
+          raw += clusterNfc[k];
+          charToStart.push(pmFrom);
+          charToEnd.push(pmTo);
+        }
+        idx = clusterEnd;
       }
     };
 

@@ -191,7 +191,8 @@ func (ctrl *Controller) ForgotPassword(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"message": "Nếu email tồn tại và đang hoạt động, mã OTP 6 số (hiệu lực 10 phút) đã được gửi tới hộp thư của bạn.",
+		"message":          "Mã OTP 6 số (hiệu lực 10 phút) đã được gửi tới hộp thư của bạn. Vui lòng kiểm tra Hộp thư đến hoặc thư mục Spam.",
+		"cooldown_seconds": 60,
 	})
 }
 
