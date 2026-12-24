@@ -1,3 +1,5 @@
+// Thống kê số liệu kpi 4 ô số to nằm hàng ngang ở trên cùng trang dashboard
+
 import "./StatCard.css";
 const StatCard = ({
   title,
