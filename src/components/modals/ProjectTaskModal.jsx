@@ -264,6 +264,8 @@ export const ProjectTaskModal = ({
     const controller = new AbortController();
     fetchComments({ signal: controller.signal, silent: false });
 
+
+    // load lại giao diện mỗi 3s 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         fetchComments({ silent: true });
@@ -1139,6 +1141,8 @@ export const ProjectTaskModal = ({
                         effectiveColorMap,
                       );
                       const isRevision = c.comment_type === "REVISION_REQUEST";
+
+                      // có quyền xóa bình luận 
                       const canDeleteComment = Boolean(
                         canEditContent && (c.is_current_user || isOwner),
                       );
