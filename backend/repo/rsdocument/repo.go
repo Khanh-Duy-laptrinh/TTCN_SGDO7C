@@ -49,12 +49,23 @@ type ExternalAPIRepository interface {
 type externalRepository struct {
 	client *http.Client
 	mailto string
+	apiKey string
 }
 
-func NewExternalRepository(client *http.Client, mailto string) ExternalAPIRepository {
+func NewExternalRepository(client *http.Client, mailto string, apiKey string) ExternalAPIRepository {
 	return &externalRepository{
 		client: client,
-		mailto: mailto,
+		mailto: strings.TrimSpace(mailto),
+		apiKey: strings.TrimSpace(apiKey),
+	}
+}
+
+func (r *externalRepository) applyAuthParams(params url.Values) {
+	if r.apiKey != "" {
+		params.Set("api_key", r.apiKey)
+	}
+	if r.mailto != "" {
+		params.Set("mailto", r.mailto)
 	}
 }
 
@@ -102,9 +113,7 @@ func (r *externalRepository) resolveOpenAlexSourceIDs(ctx context.Context, venue
 	params.Set("search", cleanVenue)
 	params.Set("per-page", "5")
 	params.Set("select", "id,display_name")
-	if r.mailto != "" {
-		params.Set("mailto", r.mailto)
-	}
+	r.applyAuthParams(params)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.openalex.org/sources?"+params.Encode(), nil)
 	if err != nil {
@@ -381,9 +390,7 @@ func (r *externalRepository) FetchFromOpenAlex(
 	}
 
 	params.Set("select", "id,doi,title,type,language,authorships,abstract_inverted_index,publication_year,biblio,primary_location,best_oa_location,cited_by_count,open_access")
-	if r.mailto != "" {
-		params.Set("mailto", r.mailto)
-	}
+	r.applyAuthParams(params)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"?"+params.Encode(), nil)
 	if err != nil {
@@ -429,8 +436,10 @@ func (r *externalRepository) FetchWorkByDOI(
 	}
 
 	reqURL := "https://api.openalex.org/works/https://doi.org/" + url.PathEscape(cleanDOI)
-	if r.mailto != "" {
-		reqURL += "?mailto=" + url.QueryEscape(r.mailto)
+	params := url.Values{}
+	r.applyAuthParams(params)
+	if encoded := params.Encode(); encoded != "" {
+		reqURL += "?" + encoded
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)

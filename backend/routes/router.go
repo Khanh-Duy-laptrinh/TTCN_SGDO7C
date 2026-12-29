@@ -47,7 +47,8 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 		Timeout: 15 * time.Second,
 	}
 
-	mailto := os.Getenv("OPENALEX_MAILTO")
+	mailto := strings.TrimSpace(os.Getenv("OPENALEX_MAILTO"))
+	openAlexAPIKey := strings.TrimSpace(os.Getenv("OPENALEX_API_KEY"))
 
 	// Khởi tạo các Repository
 	userRepo := userrepo.NewRepository(db)
@@ -66,7 +67,7 @@ func SetupRouter(db *gorm.DB) *gin.Engine {
 	// Khởi tạo các Service
 	userService := userservice.NewService(userRepo, roleRepo)
 	dashService := dashservice.NewService(dashRepo, userRepo)
-	externalRepo := rsdocumentrepo.NewExternalRepository(openAlex, mailto)
+	externalRepo := rsdocumentrepo.NewExternalRepository(openAlex, mailto, openAlexAPIKey)
 	researchService := rsservice.NewService(researchRepo, externalRepo, projectRepo)
 	projectService := projectservice.NewService(projectRepo, catRepo, userRepo, roleRepo)
 	taskService := taskservice.NewService(taskRepo, projectRepo)
